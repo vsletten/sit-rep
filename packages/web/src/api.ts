@@ -2,6 +2,8 @@ import type {
   AppSettings,
   FilterQuery,
   FixedSensorFeature,
+  FixedSensorKind,
+  FixedSensorStats,
   Fleet,
   LiveStateSnapshot,
   Sighting,
@@ -48,9 +50,27 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(patch),
     }),
-  getFixedSensors: (minLat: number, minLon: number, maxLat: number, maxLon: number) =>
-    jsonReq<{ totalIndexed: number; features: FixedSensorFeature[] }>(
-      `/api/sensors/fixed?minLat=${minLat}&minLon=${minLon}&maxLat=${maxLat}&maxLon=${maxLon}&limit=450`,
+  getFixedSensors: (
+    minLat: number,
+    minLon: number,
+    maxLat: number,
+    maxLon: number,
+    kinds?: FixedSensorKind[],
+  ) =>
+    jsonReq<{ totalIndexed: number; stats: FixedSensorStats; features: FixedSensorFeature[] }>(
+      `/api/sensors/fixed?minLat=${minLat}&minLon=${minLon}&maxLat=${maxLat}&maxLon=${maxLon}&limit=650${kinds && kinds.length > 0 ? `&kinds=${kinds.join(',')}` : ''}`,
+    ),
+  getSensorStats: () => jsonReq<FixedSensorStats>('/api/sensors/stats'),
+  downloadPlateReaders: () =>
+    jsonReq<{ stats: FixedSensorStats }>('/api/sensors/download-plates', { method: 'POST' }),
+  setLocation: (lat: number, lon: number, label?: string) =>
+    jsonReq<{ ok: boolean }>('/api/location', {
+      method: 'POST',
+      body: JSON.stringify({ lat, lon, label }),
+    }),
+  geocode: (q: string) =>
+    jsonReq<{ results: Array<{ lat: number; lon: number; displayName: string }> }>(
+      `/api/geocode?q=${encodeURIComponent(q)}`,
     ),
   getSignatures: () => jsonReq<{ fleets: Fleet[] }>('/api/signatures'),
   saveSignature: (fleet: Partial<Fleet>) =>

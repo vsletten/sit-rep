@@ -207,6 +207,7 @@ export const App: React.FC = () => {
             selectedKey={selectedKey}
             onSelectDevice={handleSelectDevice}
             onSelectCamera={handleSelectCamera}
+            onLocationUpdated={refreshState}
           />
           <AroundYourMacDeck
             sightings={snapshot.sightings}

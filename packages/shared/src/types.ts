@@ -431,14 +431,29 @@ export interface AppSettings {
   cotPort: number;
 }
 
+export type FixedSensorKind = 'plate' | 'camera' | 'speed' | 'red' | 'gunshot';
+
 export interface FixedSensorFeature {
   id: string;
   lat: number;
   lon: number;
-  kind: string;
+  kind: FixedSensorKind;
   operator?: string;
   manufacturer?: string;
+  brand?: string;
+  facings?: number[];
   direction?: string;
+}
+
+export interface FixedSensorStats {
+  total: number;
+  plate: number;
+  camera: number;
+  speed: number;
+  red: number;
+  gunshot: number;
+  platesLoaded: boolean;
+  platesUpdatedAt: number | null;
 }
 
 export interface ChannelBucket {

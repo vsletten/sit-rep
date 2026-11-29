@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { WebSocketServer, WebSocket } from 'ws';
-import type { Fleet, SensorEvent } from '@sit-rep/shared';
+import type { FixedSensorKind, Fleet, SensorEvent } from '@sit-rep/shared';
 import { SqliteStore, computeSitDiff } from './storage/sqliteStore.ts';
 import { SitRepEngine } from './engine/liveEngine.ts';
 import { AnalystService, parseHeuristicFilter } from './llm/analyst.ts';
@@ -130,10 +130,79 @@ export async function createSitRepServer(opts: {
         const minLon = Number(url.searchParams.get('minLon') ?? -122.7);
         const maxLat = Number(url.searchParams.get('maxLat') ?? 37.9);
         const maxLon = Number(url.searchParams.get('maxLon') ?? -122.1);
-        const limit = Number(url.searchParams.get('limit') ?? 500);
+        const limit = Number(url.searchParams.get('limit') ?? 650);
+        const rawKinds = url.searchParams.get('kinds');
+        const kinds = rawKinds
+          ? (rawKinds.split(',').filter(Boolean) as FixedSensorKind[])
+          : undefined;
+        const stats = engine.sensorsGeo.getStats();
         sendJson(res, 200, {
-          totalIndexed: engine.sensorsGeo.count,
-          features: engine.sensorsGeo.inBounds(minLat, minLon, maxLat, maxLon, limit),
+          totalIndexed: stats.total,
+          stats,
+          features: engine.sensorsGeo.inBounds(minLat, minLon, maxLat, maxLon, limit, kinds),
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/sensors/stats') {
+        sendJson(res, 200, engine.sensorsGeo.getStats());
+        return;
+      }
+
+      if (req.method === 'POST' && p === '/api/sensors/download-plates') {
+        const stats = await engine.downloadPlateReaders();
+        sendJson(res, 200, { stats });
+        return;
+      }
+
+      if (req.method === 'POST' && p === '/api/location') {
+        const body = await readJsonBody(req);
+        const lat = Number(body.lat);
+        const lon = Number(body.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+          sendJson(res, 400, { error: 'Valid lat and lon required' });
+          return;
+        }
+        engine.ingest({
+          type: 'location_fix',
+          source: 'corelocation',
+          lat,
+          lon,
+          label: typeof body.label === 'string' ? body.label : `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+        });
+        engine.notifyListeners();
+        sendJson(res, 200, { ok: true, lat, lon });
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/geocode') {
+        const q = (url.searchParams.get('q') ?? '').trim();
+        if (!q) {
+          sendJson(res, 200, { results: [] });
+          return;
+        }
+        const geoResp = await fetch(
+          `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`,
+          {
+            headers: { 'User-Agent': 'sit-rep/0.1 (local-macos-app)' },
+            signal: AbortSignal.timeout(8_000),
+          },
+        );
+        if (!geoResp.ok) {
+          sendJson(res, 502, { error: `Geocoder HTTP ${geoResp.status}` });
+          return;
+        }
+        const rows = (await geoResp.json()) as Array<{
+          lat: string;
+          lon: string;
+          display_name: string;
+        }>;
+        sendJson(res, 200, {
+          results: rows.map((r) => ({
+            lat: Number(r.lat),
+            lon: Number(r.lon),
+            displayName: r.display_name,
+          })),
         });
         return;
       }

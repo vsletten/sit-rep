@@ -50,6 +50,8 @@ export class SitRepEngine {
   private sensors = new Map<SensorSourceId, SensorHealth>();
   private activeSitId: string | null = null;
   private operatorLocation: LiveStateSnapshot['operatorLocation'] = null;
+  private hasRealLocation = false;
+  private assetsDir: string;
   private connectedWifi: LiveStateSnapshot['connectedWifi'] = null;
   private settings: AppSettings;
   private listeners = new Set<(snap: LiveStateSnapshot) => void>();
@@ -63,9 +65,11 @@ export class SitRepEngine {
       this.settings.simulationMode = false;
     }
 
+    this.assetsDir = opts.assetsDir;
     this.radioDb = RadioDb.fromFile(path.join(opts.assetsDir, 'radiodb.bin'));
     this.sensorsGeo = SensorsGeoIndex.fromGzipFile(
       path.join(opts.assetsDir, 'fieldwatch-sensors.geojson.gz'),
+      path.join(opts.assetsDir, 'plate-readers.geojson.gz'),
     );
     this.signatures = SignatureEngine.fromRsiFile(
       path.join(opts.assetsDir, 'fieldwatch-signatures.rsi'),
@@ -320,12 +324,25 @@ export class SitRepEngine {
     return all;
   }
 
+  async downloadPlateReaders() {
+    const dest = path.join(this.assetsDir, 'plate-readers.geojson.gz');
+    const stats = await this.sensorsGeo.downloadPlateReaders(dest);
+    this.notifyListeners();
+    return stats;
+  }
+
   ingest(event: SensorEvent): void {
     const now = event.at ?? Date.now();
     const annotations = this.store.getAnnotations();
 
     switch (event.type) {
       case 'location_fix': {
+        if (event.source === 'simulation' && this.hasRealLocation) {
+          break;
+        }
+        if (event.source !== 'simulation') {
+          this.hasRealLocation = true;
+        }
         this.operatorLocation = {
           lat: event.lat,
           lon: event.lon,

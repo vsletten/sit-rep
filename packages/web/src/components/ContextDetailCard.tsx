@@ -74,11 +74,42 @@ export const ContextDetailCard: React.FC<ContextDetailCardProps> = ({
       <div className="px-4 py-3 border-b border-white/10 flex items-start justify-between gap-3">
         {selectedCamera ? (
           <div>
-            <div className="text-[11px] font-medium text-red-400 flex items-center gap-1.5">
-              <Camera className="w-3.5 h-3.5" /> Mapped Street Sensor (OSM)
+            <div className="text-[11px] font-medium flex items-center gap-1.5" style={{
+              color:
+                selectedCamera.kind === 'plate'
+                  ? '#fb7185'
+                  : selectedCamera.kind === 'speed'
+                    ? '#38bdf8'
+                    : selectedCamera.kind === 'gunshot'
+                      ? '#c084fc'
+                      : selectedCamera.kind === 'red'
+                        ? '#f87171'
+                        : '#fb923c',
+            }}>
+              <Camera className="w-3.5 h-3.5" />
+              {selectedCamera.kind === 'plate'
+                ? 'License Plate Reader (ALPR)'
+                : selectedCamera.kind === 'speed'
+                  ? 'Speed Enforcement Camera'
+                  : selectedCamera.kind === 'red'
+                    ? 'Red-Light Traffic Camera'
+                    : selectedCamera.kind === 'gunshot'
+                      ? 'Acoustic Gunshot Detector'
+                      : 'Mapped Street Camera (OSM)'}
             </div>
             <h3 className="text-base font-bold text-zinc-100 mt-0.5">
-              {selectedCamera.operator || selectedCamera.manufacturer || 'Surveillance Camera'}
+              {selectedCamera.brand ||
+                selectedCamera.operator ||
+                selectedCamera.manufacturer ||
+                (selectedCamera.kind === 'plate'
+                  ? 'Automated Plate Reader'
+                  : selectedCamera.kind === 'gunshot'
+                    ? 'Gunshot Sensor'
+                    : selectedCamera.kind === 'speed'
+                      ? 'Speed Camera'
+                      : selectedCamera.kind === 'red'
+                        ? 'Red-Light Camera'
+                        : 'Surveillance Camera')}
             </h3>
           </div>
         ) : sighting ? (
@@ -132,18 +163,25 @@ export const ContextDetailCard: React.FC<ContextDetailCardProps> = ({
                 What is this?
               </div>
               <p className="text-zinc-200 leading-relaxed">
-                A fixed street-mounted camera or automated license-plate reader mapped by
-                OpenStreetMap contributors. The red wedge (when shown) indicates its recorded facing
-                direction.
+                {selectedCamera.kind === 'plate'
+                  ? 'An Automated License Plate Reader (ALPR), such as a Flock Safety or Vigilant roadside camera, logged in the community plate-reader dataset. Colored wedges show its recorded viewing direction(s).'
+                  : selectedCamera.kind === 'gunshot'
+                    ? 'An acoustic gunshot detection microphone (such as ShotSpotter) mapped in OpenStreetMap. Acoustic sensors listen omnidirectionally and have no camera facing cone.'
+                    : selectedCamera.kind === 'speed'
+                      ? 'A fixed roadside speed-enforcement camera mapped in OpenStreetMap.'
+                      : selectedCamera.kind === 'red'
+                        ? 'An intersection red-light enforcement camera mapped in OpenStreetMap.'
+                        : 'A fixed street-mounted surveillance camera mapped by OpenStreetMap contributors. The colored wedge (when shown) indicates its recorded facing direction.'}
               </p>
             </div>
             <div className="p-3 rounded-xl bg-black/30 border border-white/10 font-mono text-[11px] space-y-1 text-zinc-300">
-              <div>Type: {selectedCamera.kind}</div>
+              <div>Category: {selectedCamera.kind.toUpperCase()}</div>
+              {selectedCamera.brand && <div>Brand: {selectedCamera.brand}</div>}
               {selectedCamera.operator && <div>Operator: {selectedCamera.operator}</div>}
               {selectedCamera.manufacturer && (
                 <div>Manufacturer: {selectedCamera.manufacturer}</div>
               )}
-              {selectedCamera.direction && <div>Facing: {selectedCamera.direction}°</div>}
+              {selectedCamera.direction && <div>Facing: {selectedCamera.direction}</div>}
               <div className="text-zinc-500">
                 Coords: {selectedCamera.lat.toFixed(5)}, {selectedCamera.lon.toFixed(5)}
               </div>

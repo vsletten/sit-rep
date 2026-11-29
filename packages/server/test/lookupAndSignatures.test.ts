@@ -27,15 +27,52 @@ describe('RadioDb (SPLK v1 binary lookup)', () => {
   });
 });
 
-describe('SensorsGeoIndex (fieldwatch-sensors.geojson.gz)', () => {
-  it('loads gzipped sensor GeoJSON and queries bounding boxes', () => {
+describe('SensorsGeoIndex (fieldwatch-sensors.geojson.gz & ALPR Plate Readers)', () => {
+  it('loads gzipped sensor GeoJSON, parses facings, merges ALPR plate readers, and filters by kind', () => {
     const geo = SensorsGeoIndex.fromGzipFile(path.join(ASSETS_DIR, 'fieldwatch-sensors.geojson.gz'));
-    expect(geo.count).toBeGreaterThan(100);
-    // Query a huge US bbox to verify features come back with valid lat/lon
-    const hits = geo.inBounds(25, -125, 49, -66, 50);
-    expect(hits.length).toBeGreaterThan(0);
-    expect(hits.length).toBeLessThanOrEqual(50);
-    expect(hits[0].lat).toBeGreaterThanOrEqual(25);
+    const stats = geo.getStats();
+    expect(stats.total).toBeGreaterThan(40000);
+    expect(stats.camera).toBeGreaterThan(30000);
+    expect(stats.gunshot).toBeGreaterThan(3000);
+    expect(stats.speed).toBeGreaterThan(1000);
+    expect(stats.red).toBeGreaterThan(500);
+    expect(stats.platesLoaded).toBe(false);
+
+    // Merge a synthetic ALPR plate-reader GeoJSON buffer (plain JSON, not gzipped)
+    const alprJson = JSON.stringify({
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [-122.419, 37.775] },
+          properties: {
+            osmId: 999001,
+            brand: 'Flock Safety',
+            operator: 'City PD',
+            direction: '90;270',
+          },
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [-122.418, 37.776] },
+          properties: {
+            osmId: 999002,
+            manufacturer: 'Motorola Vigilant',
+            direction: '-1',
+          },
+        },
+      ],
+    });
+    geo.loadPlateReadersBuffer(Buffer.from(alprJson, 'utf8'));
+    expect(geo.getStats().platesLoaded).toBe(true);
+    expect(geo.getStats().plate).toBe(2);
+
+    const onlyPlates = geo.inBounds(37.7, -122.5, 37.8, -122.3, 50, ['plate']);
+    expect(onlyPlates).toHaveLength(2);
+    const flock = onlyPlates.find((p) => p.brand === 'Flock Safety');
+    expect(flock?.facings).toEqual([90, 270]);
+    const omni = onlyPlates.find((p) => p.manufacturer === 'Motorola Vigilant');
+    expect(omni?.facings).toEqual([]);
   });
 });
 

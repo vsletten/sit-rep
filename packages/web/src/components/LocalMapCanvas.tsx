@@ -1,8 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import maplibregl, { type StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { Compass, LocateFixed } from 'lucide-react';
-import type { FixedSensorFeature, LiveStateSnapshot } from '@sit-rep/shared';
+import { Compass, Download, LocateFixed, MapPin, Search } from 'lucide-react';
+import type {
+  FixedSensorFeature,
+  FixedSensorKind,
+  FixedSensorStats,
+  LiveStateSnapshot,
+} from '@sit-rep/shared';
 import { api } from '../api.ts';
 
 type BasemapId = 'dark' | 'streets' | 'satellite';
@@ -12,7 +17,20 @@ interface LocalMapCanvasProps {
   selectedKey: string | null;
   onSelectDevice: (key: string) => void;
   onSelectCamera: (cam: FixedSensorFeature) => void;
+  onLocationUpdated: () => void;
 }
+
+const SENSOR_META: Array<{
+  kind: FixedSensorKind;
+  label: string;
+  color: string;
+}> = [
+  { kind: 'plate', label: 'Plate Readers', color: '#f43f5e' },
+  { kind: 'camera', label: 'Cameras', color: '#f97316' },
+  { kind: 'speed', label: 'Speed', color: '#38bdf8' },
+  { kind: 'red', label: 'Red Light', color: '#ef4444' },
+  { kind: 'gunshot', label: 'Gunshot', color: '#a855f7' },
+];
 
 const SATELLITE_STYLE: StyleSpecification = {
   version: 8,
@@ -59,24 +77,7 @@ function makeCirclePolygon(lat: number, lon: number, radiusM: number, steps = 48
   return coords;
 }
 
-function parseDirectionDeg(raw?: string): number | null {
-  if (!raw) return null;
-  const num = parseFloat(raw);
-  if (Number.isFinite(num)) return ((num % 360) + 360) % 360;
-  const cardinals: Record<string, number> = {
-    N: 0,
-    NE: 45,
-    E: 90,
-    SE: 135,
-    S: 180,
-    SW: 225,
-    W: 270,
-    NW: 315,
-  };
-  return cardinals[raw.trim().toUpperCase()] ?? null;
-}
-
-function makeCameraFovWedge(lat: number, lon: number, deg: number, rangeM = 38) {
+function makeCameraFovWedge(lat: number, lon: number, deg: number, rangeM = 40) {
   const dLat = rangeM / 111_320;
   const dLon = rangeM / (111_320 * Math.cos((lat * Math.PI) / 180));
   const halfAngle = 22;
@@ -91,6 +92,22 @@ function makeCameraFovWedge(lat: number, lon: number, deg: number, rangeM = 38) 
 
 function ensureOverlayLayers(map: maplibregl.Map): void {
   const emptyFc = { type: 'FeatureCollection' as const, features: [] };
+
+  const kindColorExpr: maplibregl.ExpressionSpecification = [
+    'match',
+    ['get', 'kind'],
+    'plate',
+    '#f43f5e',
+    'camera',
+    '#f97316',
+    'speed',
+    '#38bdf8',
+    'red',
+    '#ef4444',
+    'gunshot',
+    '#a855f7',
+    '#f97316',
+  ];
 
   if (!map.getSource('local-zones')) {
     map.addSource('local-zones', { type: 'geojson', data: emptyFc });
@@ -119,7 +136,7 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
       id: 'camera-cones-fill',
       type: 'fill',
       source: 'camera-cones',
-      paint: { 'fill-color': '#ef4444', 'fill-opacity': 0.22 },
+      paint: { 'fill-color': kindColorExpr, 'fill-opacity': 0.22 },
     });
   }
 
@@ -129,17 +146,17 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
       id: 'fixed-cameras-halo',
       type: 'circle',
       source: 'fixed-cameras',
-      paint: { 'circle-radius': 10, 'circle-color': '#ef4444', 'circle-opacity': 0.22 },
+      paint: { 'circle-radius': 10, 'circle-color': kindColorExpr, 'circle-opacity': 0.2 },
     });
     map.addLayer({
       id: 'fixed-cameras-dot',
       type: 'circle',
       source: 'fixed-cameras',
       paint: {
-        'circle-radius': 4.8,
-        'circle-color': '#f87171',
+        'circle-radius': 5,
+        'circle-color': kindColorExpr,
         'circle-stroke-width': 1.5,
-        'circle-stroke-color': '#450a0a',
+        'circle-stroke-color': '#09090b',
       },
     });
   }
@@ -179,6 +196,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   selectedKey,
   onSelectDevice,
   onSelectCamera,
+  onLocationUpdated,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -187,10 +205,24 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   const snapshotRef = useRef<LiveStateSnapshot>(snapshot);
   snapshotRef.current = snapshot;
 
-  const [visibleCams, setVisibleCams] = useState(0);
-  const [totalCams, setTotalCams] = useState(0);
+  const [sensorStats, setSensorStats] = useState<FixedSensorStats | null>(null);
+  const [visibleCount, setVisibleCount] = useState(0);
+  const [enabledKinds, setEnabledKinds] = useState<FixedSensorKind[]>([
+    'plate',
+    'camera',
+    'speed',
+    'red',
+    'gunshot',
+  ]);
+  const enabledKindsRef = useRef<FixedSensorKind[]>(enabledKinds);
+  enabledKindsRef.current = enabledKinds;
+
   const [zoomPreset, setZoomPreset] = useState<'block' | 'neighborhood' | 'district'>('block');
   const [basemap, setBasemap] = useState<BasemapId>('dark');
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [placeBusy, setPlaceBusy] = useState(false);
+  const [placeMsg, setPlaceMsg] = useState<string | null>(null);
+  const [downloadingPlates, setDownloadingPlates] = useState(false);
 
   const centerLat = snapshot.operatorLocation?.lat ?? 37.7749;
   const centerLon = snapshot.operatorLocation?.lon ?? -122.4194;
@@ -264,14 +296,32 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   const refreshCameras = useCallback(async (map: maplibregl.Map) => {
     try {
       const b = map.getBounds();
+      const kinds = enabledKindsRef.current;
+      if (kinds.length === 0) {
+        setVisibleCount(0);
+        if (map.isStyleLoaded()) {
+          ensureOverlayLayers(map);
+          (map.getSource('fixed-cameras') as maplibregl.GeoJSONSource | undefined)?.setData({
+            type: 'FeatureCollection',
+            features: [],
+          });
+          (map.getSource('camera-cones') as maplibregl.GeoJSONSource | undefined)?.setData({
+            type: 'FeatureCollection',
+            features: [],
+          });
+        }
+        return;
+      }
+
       const res = await api.getFixedSensors(
         b.getSouth(),
         b.getWest(),
         b.getNorth(),
         b.getEast(),
+        kinds,
       );
-      setVisibleCams(res.features.length);
-      setTotalCams(res.totalIndexed);
+      setSensorStats(res.stats);
+      setVisibleCount(res.features.length);
 
       const lookup = new Map<string, FixedSensorFeature>();
       const camPoints = [];
@@ -285,19 +335,16 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
           properties: {
             id: f.id,
             kind: f.kind,
-            operator: f.operator ?? '',
-            manufacturer: f.manufacturer ?? '',
           },
         });
-        const deg = parseDirectionDeg(f.direction);
-        if (deg !== null) {
+        for (const deg of f.facings ?? []) {
           fovCones.push({
             type: 'Feature' as const,
             geometry: {
               type: 'Polygon' as const,
               coordinates: [makeCameraFovWedge(f.lat, f.lon, deg)],
             },
-            properties: { id: f.id },
+            properties: { id: f.id, kind: f.kind },
           });
         }
       }
@@ -305,10 +352,14 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
 
       if (!map.isStyleLoaded()) return;
       ensureOverlayLayers(map);
-      const camSrc = map.getSource('fixed-cameras') as maplibregl.GeoJSONSource | undefined;
-      if (camSrc) camSrc.setData({ type: 'FeatureCollection', features: camPoints });
-      const coneSrc = map.getSource('camera-cones') as maplibregl.GeoJSONSource | undefined;
-      if (coneSrc) coneSrc.setData({ type: 'FeatureCollection', features: fovCones });
+      (map.getSource('fixed-cameras') as maplibregl.GeoJSONSource | undefined)?.setData({
+        type: 'FeatureCollection',
+        features: camPoints,
+      });
+      (map.getSource('camera-cones') as maplibregl.GeoJSONSource | undefined)?.setData({
+        type: 'FeatureCollection',
+        features: fovCones,
+      });
     } catch {
       // Non-fatal while panning
     }
@@ -357,11 +408,84 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
     };
   }, [refreshCameras, syncDynamicGeoData]);
 
-  // Switch basemap cleanly (OpenFreeMap Dark / Liberty Streets / Esri Satellite — all zero API keys)
+  // Re-query cameras whenever layer toggles change
+  useEffect(() => {
+    if (mapRef.current) void refreshCameras(mapRef.current);
+  }, [enabledKinds, refreshCameras]);
+
   const switchBasemap = (next: BasemapId) => {
     if (next === basemap) return;
     setBasemap(next);
     mapRef.current?.setStyle(styleForBasemap(next));
+  };
+
+  const toggleKind = (kind: FixedSensorKind) => {
+    setEnabledKinds((prev) =>
+      prev.includes(kind) ? prev.filter((k) => k !== kind) : [...prev, kind],
+    );
+  };
+
+  const handleDownloadPlates = async () => {
+    setDownloadingPlates(true);
+    try {
+      const res = await api.downloadPlateReaders();
+      setSensorStats(res.stats);
+      if (mapRef.current) void refreshCameras(mapRef.current);
+    } finally {
+      setDownloadingPlates(false);
+    }
+  };
+
+  const handleJumpPlace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!placeQuery.trim()) return;
+    setPlaceBusy(true);
+    setPlaceMsg(null);
+    try {
+      const res = await api.geocode(placeQuery.trim());
+      if (res.results.length === 0) {
+        setPlaceMsg('Place not found');
+        return;
+      }
+      const first = res.results[0];
+      const shortLabel = first.displayName.split(',').slice(0, 2).join(', ');
+      await api.setLocation(first.lat, first.lon, shortLabel);
+      onLocationUpdated();
+      mapRef.current?.flyTo({ center: [first.lon, first.lat], zoom: 15.6, pitch: 20, duration: 900 });
+      setPlaceQuery('');
+    } catch {
+      setPlaceMsg('Lookup failed');
+    } finally {
+      setPlaceBusy(false);
+    }
+  };
+
+  const handleUseBrowserGps = () => {
+    if (!('geolocation' in navigator)) {
+      setPlaceMsg('Geolocation unavailable');
+      return;
+    }
+    setPlaceBusy(true);
+    setPlaceMsg(null);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude } = pos.coords;
+        await api.setLocation(latitude, longitude, 'My Current Location');
+        onLocationUpdated();
+        mapRef.current?.flyTo({
+          center: [longitude, latitude],
+          zoom: 16.4,
+          pitch: 24,
+          duration: 900,
+        });
+        setPlaceBusy(false);
+      },
+      () => {
+        setPlaceMsg('Allow browser location or type your city');
+        setPlaceBusy(false);
+      },
+      { enableHighAccuracy: true, timeout: 8000 },
+    );
   };
 
   useEffect(() => {
@@ -429,32 +553,79 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
     map.flyTo({ center: [centerLon, centerLat], zoom, pitch, duration: 700 });
   };
 
-  const recenter = () => {
-    mapRef.current?.flyTo({ center: [centerLon, centerLat], duration: 550 });
-  };
-
   return (
     <div className="relative w-full h-full overflow-hidden">
       <div ref={containerRef} className="w-full h-full" />
 
-      {/* Bottom Center Clean Map Legend */}
-      <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 hidden xl:flex items-center gap-4 px-3.5 py-1.5 rounded-full backdrop-blur-md bg-zinc-950/80 border border-white/10 text-xs text-zinc-300 shadow-xl">
-        <span className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-          Your Mac (45m)
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
-          Cameras ({visibleCams} here · {totalCams.toLocaleString()} total)
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
-          Drones & Pilots
-        </span>
+      {/* Top-Center Compact Jump-to-City / My Location Pill */}
+      <form
+        onSubmit={handleJumpPlace}
+        className="absolute top-16 left-1/2 -translate-x-1/2 z-10 hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-full backdrop-blur-xl bg-zinc-950/80 border border-white/10 shadow-xl text-xs"
+      >
+        <Search className="w-3.5 h-3.5 text-zinc-500 ml-1" />
+        <input
+          type="text"
+          value={placeQuery}
+          onChange={(e) => setPlaceQuery(e.target.value)}
+          placeholder="Jump to city, ZIP, or intersection…"
+          className="w-52 bg-transparent outline-none text-zinc-100 placeholder:text-zinc-500"
+        />
+        <button
+          type="button"
+          onClick={handleUseBrowserGps}
+          disabled={placeBusy}
+          title="Use my browser / MacBook real location"
+          className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/25 flex items-center gap-1 font-medium transition"
+        >
+          <MapPin className="w-3 h-3" />
+          My Location
+        </button>
+        {placeMsg && <span className="text-amber-300 px-1.5">{placeMsg}</span>}
+      </form>
+
+      {/* Bottom-Center Interactive Color-Coded Sensor Legend & Toggles */}
+      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-full backdrop-blur-xl bg-zinc-950/85 border border-white/10 text-[11px] shadow-2xl">
+        {SENSOR_META.map((m) => {
+          const active = enabledKinds.includes(m.kind);
+          const count = sensorStats?.[m.kind] ?? 0;
+          if (m.kind === 'plate' && sensorStats && !sensorStats.platesLoaded) {
+            return (
+              <button
+                key={m.kind}
+                onClick={handleDownloadPlates}
+                disabled={downloadingPlates}
+                title="Download community License Plate Reader (Flock / ALPR) map dataset (~38MB, cached offline)"
+                className="px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-400/40 text-rose-200 hover:bg-rose-500/25 flex items-center gap-1.5 transition"
+              >
+                <Download className="w-3 h-3" />
+                {downloadingPlates ? 'Downloading ALPRs…' : 'Get Plate Readers'}
+              </button>
+            );
+          }
+          return (
+            <button
+              key={m.kind}
+              onClick={() => toggleKind(m.kind)}
+              title={`Toggle ${m.label} (${count.toLocaleString()} indexed nationwide)`}
+              className={`px-2 py-1 rounded-full flex items-center gap-1.5 border transition ${
+                active
+                  ? 'bg-white/[0.06] border-white/15 text-zinc-100'
+                  : 'border-transparent text-zinc-500 opacity-50 hover:opacity-80'
+              }`}
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full"
+                style={{ backgroundColor: m.color }}
+              />
+              <span>{m.label}</span>
+            </button>
+          );
+        })}
+        <span className="text-zinc-500 font-mono pl-1 pr-1.5">{visibleCount} in view</span>
       </div>
 
       {/* Bottom-Right Basemap + Local Scale Controls */}
-      <div className="absolute bottom-4 right-4 flex flex-wrap items-center justify-end gap-1.5">
+      <div className="absolute bottom-4 right-4 z-10 flex flex-wrap items-center justify-end gap-1.5">
         <div className="flex items-center p-1 rounded-full backdrop-blur-md bg-zinc-950/85 border border-white/10 shadow-xl text-xs">
           {(
             [
@@ -493,8 +664,8 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
           ))}
         </div>
         <button
-          onClick={recenter}
-          title="Re-center on your MacBook"
+          onClick={() => mapRef.current?.flyTo({ center: [centerLon, centerLat], duration: 550 })}
+          title="Re-center on your pin"
           className="p-2 rounded-full backdrop-blur-md bg-zinc-950/85 border border-white/10 text-zinc-300 hover:text-emerald-300 hover:border-emerald-500/40 shadow-xl"
         >
           <LocateFixed className="w-4 h-4" />

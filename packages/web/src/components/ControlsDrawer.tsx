@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   Cpu,
+  Download,
   Lock,
+  MapPin,
   Radio,
   Search,
   ShieldAlert,
@@ -13,6 +15,7 @@ import {
 } from 'lucide-react';
 import type {
   AppSettings,
+  FixedSensorStats,
   Fleet,
   LiveStateSnapshot,
   TrustedNetworkProfile,
@@ -44,12 +47,16 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
     models: Array<{ name: string; local: boolean; sizeGb?: number; runner?: string }>;
     error?: string;
   } | null>(null);
+  const [sensorStats, setSensorStats] = useState<FixedSensorStats | null>(null);
+  const [downloadingPlates, setDownloadingPlates] = useState(false);
+  const [platesError, setPlatesError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     void api.getTrusted().then((r) => setTrusted(r.networks));
     void api.getSignatures().then((r) => setFleets(r.fleets));
     void api.getOllamaModels().then(setOllamaInfo).catch(() => null);
+    void api.getSensorStats().then(setSensorStats).catch(() => null);
   }, [open]);
 
   if (!open) return null;
@@ -138,6 +145,50 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
                     {snapshot.settings.simulationMode ? 'Sim + Host' : 'Native Only'}
                   </button>
                 </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-rose-500/8 border border-rose-500/30 space-y-2">
+                <div className="font-semibold text-rose-300 flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4" /> Mapped Cameras & Plate Readers (ALPR)
+                </div>
+                {sensorStats && (
+                  <div className="grid grid-cols-2 gap-1 text-[11px] font-mono text-zinc-300">
+                    <div>Plate Readers: {sensorStats.plate.toLocaleString()}</div>
+                    <div>Cameras: {sensorStats.camera.toLocaleString()}</div>
+                    <div>Gunshot: {sensorStats.gunshot.toLocaleString()}</div>
+                    <div>Speed / Red: {(sensorStats.speed + sensorStats.red).toLocaleString()}</div>
+                  </div>
+                )}
+                <p className="text-[11px] text-zinc-400 leading-relaxed">
+                  Downloads Fieldwatch’s community License Plate Reader dataset (Flock & other ALPRs
+                  from <code>dontgetflocked.com</code>, ~38 MB) and caches it offline in{' '}
+                  <code>assets/plate-readers.geojson.gz</code>.
+                </p>
+                <button
+                  onClick={async () => {
+                    setDownloadingPlates(true);
+                    setPlatesError(null);
+                    try {
+                      const res = await api.downloadPlateReaders();
+                      setSensorStats(res.stats);
+                      onRefresh();
+                    } catch (err) {
+                      setPlatesError(err instanceof Error ? err.message : 'Download failed');
+                    } finally {
+                      setDownloadingPlates(false);
+                    }
+                  }}
+                  disabled={downloadingPlates}
+                  className="px-3 py-1.5 rounded-lg bg-rose-500/20 border border-rose-400/50 text-rose-200 hover:bg-rose-500/30 font-medium flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {downloadingPlates
+                    ? 'Downloading & Indexing ALPRs…'
+                    : sensorStats?.platesLoaded
+                      ? 'Refresh Plate Readers Dataset'
+                      : 'Download Plate Readers (ALPR / Flock)'}
+                </button>
+                {platesError && <div className="text-[11px] text-red-400">{platesError}</div>}
               </div>
 
               <div className="p-3.5 rounded-xl bg-amber-500/8 border border-amber-500/30 space-y-2">

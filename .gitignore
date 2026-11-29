@@ -5,6 +5,7 @@ build/
 *.db-shm
 *.db-wal
 .DS_Store
+assets/plate-readers.geojson.gz
 sensors/macos-sensor/.build/
 sensors/macos-sensor/dist/
 .env

@@ -90,6 +90,18 @@ function makeCameraFovWedge(lat: number, lon: number, deg: number, rangeM = 40) 
   return pts;
 }
 
+function applyKindFilter(map: maplibregl.Map, kinds: FixedSensorKind[]): void {
+  const filter: maplibregl.FilterSpecification =
+    kinds.length === 0
+      ? ['==', ['get', 'kind'], '__none__']
+      : ['in', ['get', 'kind'], ['literal', kinds]];
+  for (const layerId of ['fixed-cameras-dot', 'fixed-cameras-halo', 'camera-cones-fill']) {
+    if (map.getLayer(layerId)) {
+      map.setFilter(layerId, filter);
+    }
+  }
+}
+
 function ensureOverlayLayers(map: maplibregl.Map): void {
   const emptyFc = { type: 'FeatureCollection' as const, features: [] };
 
@@ -216,6 +228,8 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   ]);
   const enabledKindsRef = useRef<FixedSensorKind[]>(enabledKinds);
   enabledKindsRef.current = enabledKinds;
+  const styleReadyRef = useRef(false);
+  const fetchSeqRef = useRef(0);
 
   const [zoomPreset, setZoomPreset] = useState<'block' | 'neighborhood' | 'district'>('block');
   const [basemap, setBasemap] = useState<BasemapId>('dark');
@@ -228,7 +242,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   const centerLon = snapshot.operatorLocation?.lon ?? -122.4194;
 
   const syncDynamicGeoData = useCallback((map: maplibregl.Map, snap: LiveStateSnapshot) => {
-    if (!map.isStyleLoaded()) return;
+    if (!styleReadyRef.current) return;
     ensureOverlayLayers(map);
 
     const zonesSrc = map.getSource('local-zones') as maplibregl.GeoJSONSource | undefined;
@@ -294,13 +308,18 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   }, []);
 
   const refreshCameras = useCallback(async (map: maplibregl.Map) => {
+    const seq = ++fetchSeqRef.current;
     try {
       const b = map.getBounds();
       const kinds = enabledKindsRef.current;
+      if (styleReadyRef.current) {
+        ensureOverlayLayers(map);
+        applyKindFilter(map, kinds);
+      }
+
       if (kinds.length === 0) {
         setVisibleCount(0);
-        if (map.isStyleLoaded()) {
-          ensureOverlayLayers(map);
+        if (styleReadyRef.current) {
           (map.getSource('fixed-cameras') as maplibregl.GeoJSONSource | undefined)?.setData({
             type: 'FeatureCollection',
             features: [],
@@ -320,6 +339,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
         b.getEast(),
         kinds,
       );
+      if (seq !== fetchSeqRef.current) return;
       setSensorStats(res.stats);
       setVisibleCount(res.features.length);
 
@@ -350,8 +370,9 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       }
       camerasByIdRef.current = lookup;
 
-      if (!map.isStyleLoaded()) return;
+      if (!styleReadyRef.current) return;
       ensureOverlayLayers(map);
+      applyKindFilter(map, enabledKindsRef.current);
       (map.getSource('fixed-cameras') as maplibregl.GeoJSONSource | undefined)?.setData({
         type: 'FeatureCollection',
         features: camPoints,
@@ -378,7 +399,9 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
     });
 
     const onStyleReady = () => {
+      styleReadyRef.current = true;
       ensureOverlayLayers(map);
+      applyKindFilter(map, enabledKindsRef.current);
       syncDynamicGeoData(map, snapshotRef.current);
       void refreshCameras(map);
     };
@@ -408,13 +431,19 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
     };
   }, [refreshCameras, syncDynamicGeoData]);
 
-  // Re-query cameras whenever layer toggles change
+  // Immediately filter rendered MapLibre layers + refresh viewport query whenever toggles change
   useEffect(() => {
-    if (mapRef.current) void refreshCameras(mapRef.current);
+    const map = mapRef.current;
+    if (!map) return;
+    if (styleReadyRef.current) {
+      applyKindFilter(map, enabledKinds);
+    }
+    void refreshCameras(map);
   }, [enabledKinds, refreshCameras]);
 
   const switchBasemap = (next: BasemapId) => {
     if (next === basemap) return;
+    styleReadyRef.current = false;
     setBasemap(next);
     mapRef.current?.setStyle(styleForBasemap(next));
   };
@@ -495,7 +524,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
     for (const m of markersRef.current) m.remove();
     markersRef.current = [];
 
-    if (map.isStyleLoaded()) {
+    if (styleReadyRef.current) {
       syncDynamicGeoData(map, snapshot);
     }
 

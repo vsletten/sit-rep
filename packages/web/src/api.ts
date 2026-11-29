@@ -20,10 +20,25 @@ async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
+  const text = await res.text();
+  const isJson = (res.headers.get('content-type') ?? '').includes('application/json');
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+    if (isJson) {
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed.error) throw new Error(parsed.error);
+      } catch (e) {
+        if (e instanceof Error && e.message !== text) throw e;
+      }
+    }
+    throw new Error(`HTTP ${res.status}: ${text.slice(0, 160)}`);
   }
-  return (await res.json()) as T;
+  if (!isJson && text.trimStart().startsWith('<')) {
+    throw new Error(
+      'Server returned HTML instead of JSON — please stop and restart `npm start` so the updated server routes load.',
+    );
+  }
+  return JSON.parse(text) as T;
 }
 
 export interface LlmResponse {

@@ -402,6 +402,13 @@ export async function createSitRepServer(opts: {
         return;
       }
 
+      if (p.startsWith('/api/')) {
+        sendJson(res, 404, {
+          error: `Unknown API route ${req.method} ${p} (restart sit-rep server if recently updated)`,
+        });
+        return;
+      }
+
       // Serve built frontend if available
       if (fs.existsSync(WEB_DIST_DIR)) {
         const rel = p === '/' ? 'index.html' : p.slice(1);

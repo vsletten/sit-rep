@@ -22,7 +22,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   llmProvider: 'ollama',
   geminiModel: 'gemini-4-hydrogen',
   ollamaBaseUrl: 'http://127.0.0.1:11434',
-  ollamaModel: 'llama3.2',
+  ollamaModel: '',
   redactCloudPayloads: true,
   cotEnabled: false,
   cotHost: '239.2.3.1',

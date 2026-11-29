@@ -130,4 +130,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ prompt }),
     }),
+  getOllamaModels: () =>
+    jsonReq<{
+      reachable: boolean;
+      baseUrl: string;
+      models: Array<{ name: string; local: boolean; sizeGb?: number; runner?: string }>;
+      error?: string;
+    }>('/api/llm/models'),
 };

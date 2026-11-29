@@ -1,15 +1,51 @@
-import React, { useEffect, useRef, useState } from 'react';
-import maplibregl from 'maplibre-gl';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import maplibregl, { type StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { Compass, LocateFixed } from 'lucide-react';
 import type { FixedSensorFeature, LiveStateSnapshot } from '@sit-rep/shared';
 import { api } from '../api.ts';
+
+type BasemapId = 'dark' | 'streets' | 'satellite';
 
 interface LocalMapCanvasProps {
   snapshot: LiveStateSnapshot;
   selectedKey: string | null;
   onSelectDevice: (key: string) => void;
   onSelectCamera: (cam: FixedSensorFeature) => void;
+}
+
+const SATELLITE_STYLE: StyleSpecification = {
+  version: 8,
+  sources: {
+    esriImagery: {
+      type: 'raster',
+      tiles: [
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      ],
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: 'Tiles © Esri',
+    },
+    esriLabels: {
+      type: 'raster',
+      tiles: [
+        'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+      ],
+      tileSize: 256,
+      maxzoom: 19,
+    },
+  },
+  layers: [
+    { id: 'sat-bg', type: 'background', paint: { 'background-color': '#070b10' } },
+    { id: 'sat-imagery', type: 'raster', source: 'esriImagery', paint: { 'raster-brightness-max': 0.9 } },
+    { id: 'sat-labels', type: 'raster', source: 'esriLabels', paint: { 'raster-opacity': 0.85 } },
+  ],
+};
+
+function styleForBasemap(basemap: BasemapId): string | StyleSpecification {
+  if (basemap === 'dark') return 'https://tiles.openfreemap.org/styles/dark';
+  if (basemap === 'streets') return 'https://tiles.openfreemap.org/styles/liberty';
+  return SATELLITE_STYLE;
 }
 
 function makeCirclePolygon(lat: number, lon: number, radiusM: number, steps = 48) {
@@ -53,6 +89,91 @@ function makeCameraFovWedge(lat: number, lon: number, deg: number, rangeM = 38) 
   return pts;
 }
 
+function ensureOverlayLayers(map: maplibregl.Map): void {
+  const emptyFc = { type: 'FeatureCollection' as const, features: [] };
+
+  if (!map.getSource('local-zones')) {
+    map.addSource('local-zones', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'local-zone-fill',
+      type: 'fill',
+      source: 'local-zones',
+      paint: { 'fill-color': '#10b981', 'fill-opacity': ['get', 'fillOpacity'] },
+    });
+    map.addLayer({
+      id: 'local-zone-line',
+      type: 'line',
+      source: 'local-zones',
+      paint: {
+        'line-color': ['get', 'stroke'],
+        'line-width': 1.4,
+        'line-dasharray': [4, 4],
+        'line-opacity': 0.65,
+      },
+    });
+  }
+
+  if (!map.getSource('camera-cones')) {
+    map.addSource('camera-cones', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'camera-cones-fill',
+      type: 'fill',
+      source: 'camera-cones',
+      paint: { 'fill-color': '#ef4444', 'fill-opacity': 0.22 },
+    });
+  }
+
+  if (!map.getSource('fixed-cameras')) {
+    map.addSource('fixed-cameras', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'fixed-cameras-halo',
+      type: 'circle',
+      source: 'fixed-cameras',
+      paint: { 'circle-radius': 10, 'circle-color': '#ef4444', 'circle-opacity': 0.22 },
+    });
+    map.addLayer({
+      id: 'fixed-cameras-dot',
+      type: 'circle',
+      source: 'fixed-cameras',
+      paint: {
+        'circle-radius': 4.8,
+        'circle-color': '#f87171',
+        'circle-stroke-width': 1.5,
+        'circle-stroke-color': '#450a0a',
+      },
+    });
+  }
+
+  if (!map.getSource('pilot-tethers')) {
+    map.addSource('pilot-tethers', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'pilot-tethers-line',
+      type: 'line',
+      source: 'pilot-tethers',
+      paint: {
+        'line-color': '#c084fc',
+        'line-width': 1.6,
+        'line-dasharray': [2, 3],
+        'line-opacity': 0.8,
+      },
+    });
+  }
+
+  if (!map.getSource('drone-trails')) {
+    map.addSource('drone-trails', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'drone-trails-line',
+      type: 'line',
+      source: 'drone-trails',
+      paint: {
+        'line-color': '#fbbf24',
+        'line-width': 2.5,
+        'line-dasharray': [4, 2],
+      },
+    });
+  }
+}
+
 export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   snapshot,
   selectedKey,
@@ -63,14 +184,84 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const camerasByIdRef = useRef<Map<string, FixedSensorFeature>>(new Map());
+  const snapshotRef = useRef<LiveStateSnapshot>(snapshot);
+  snapshotRef.current = snapshot;
+
   const [visibleCams, setVisibleCams] = useState(0);
   const [totalCams, setTotalCams] = useState(0);
   const [zoomPreset, setZoomPreset] = useState<'block' | 'neighborhood' | 'district'>('block');
+  const [basemap, setBasemap] = useState<BasemapId>('dark');
 
   const centerLat = snapshot.operatorLocation?.lat ?? 37.7749;
   const centerLon = snapshot.operatorLocation?.lon ?? -122.4194;
 
-  const refreshCameras = async (map: maplibregl.Map) => {
+  const syncDynamicGeoData = useCallback((map: maplibregl.Map, snap: LiveStateSnapshot) => {
+    if (!map.isStyleLoaded()) return;
+    ensureOverlayLayers(map);
+
+    const zonesSrc = map.getSource('local-zones') as maplibregl.GeoJSONSource | undefined;
+    if (zonesSrc && snap.operatorLocation) {
+      const { lat, lon } = snap.operatorLocation;
+      zonesSrc.setData({
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            geometry: { type: 'Polygon', coordinates: [makeCirclePolygon(lat, lon, 45)] },
+            properties: { stroke: '#34d399', fillOpacity: 0.08 },
+          },
+          {
+            type: 'Feature',
+            geometry: {
+              type: 'Polygon',
+              coordinates: [makeCirclePolygon(lat, lon, snap.settings.dronePerimeterM)],
+            },
+            properties: { stroke: '#38bdf8', fillOpacity: 0.02 },
+          },
+        ],
+      });
+    }
+
+    const drones = snap.sightings.filter((s) => s.drone !== undefined);
+    const trailSrc = map.getSource('drone-trails') as maplibregl.GeoJSONSource | undefined;
+    if (trailSrc) {
+      trailSrc.setData({
+        type: 'FeatureCollection',
+        features: drones
+          .filter((s) => (s.drone?.trail.length ?? 0) >= 2)
+          .map((s) => ({
+            type: 'Feature' as const,
+            geometry: {
+              type: 'LineString' as const,
+              coordinates: s.drone!.trail.map((pt) => [pt.lon, pt.lat]),
+            },
+            properties: { uasId: s.drone!.uasId },
+          })),
+      });
+    }
+
+    const tetherSrc = map.getSource('pilot-tethers') as maplibregl.GeoJSONSource | undefined;
+    if (tetherSrc) {
+      tetherSrc.setData({
+        type: 'FeatureCollection',
+        features: drones
+          .filter((s) => s.drone?.operatorLat !== undefined && s.drone?.operatorLon !== undefined)
+          .map((s) => ({
+            type: 'Feature' as const,
+            geometry: {
+              type: 'LineString' as const,
+              coordinates: [
+                [s.drone!.lon, s.drone!.lat],
+                [s.drone!.operatorLon!, s.drone!.operatorLat!],
+              ],
+            },
+            properties: {},
+          })),
+      });
+    }
+  }, []);
+
+  const refreshCameras = useCallback(async (map: maplibregl.Map) => {
     try {
       const b = map.getBounds();
       const res = await api.getFixedSensors(
@@ -112,6 +303,8 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       }
       camerasByIdRef.current = lookup;
 
+      if (!map.isStyleLoaded()) return;
+      ensureOverlayLayers(map);
       const camSrc = map.getSource('fixed-cameras') as maplibregl.GeoJSONSource | undefined;
       if (camSrc) camSrc.setData({ type: 'FeatureCollection', features: camPoints });
       const coneSrc = map.getSource('camera-cones') as maplibregl.GeoJSONSource | undefined;
@@ -119,7 +312,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
     } catch {
       // Non-fatal while panning
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -127,128 +320,19 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
     const map = new maplibregl.Map({
       container: containerRef.current,
       attributionControl: false,
-      style: {
-        version: 8,
-        sources: {
-          cartoDark: {
-            type: 'raster',
-            tiles: ['https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png'],
-            tileSize: 256,
-          },
-          'local-zones': {
-            type: 'geojson',
-            data: { type: 'FeatureCollection', features: [] },
-          },
-          'camera-cones': {
-            type: 'geojson',
-            data: { type: 'FeatureCollection', features: [] },
-          },
-          'fixed-cameras': {
-            type: 'geojson',
-            data: { type: 'FeatureCollection', features: [] },
-          },
-          'drone-trails': {
-            type: 'geojson',
-            data: { type: 'FeatureCollection', features: [] },
-          },
-          'pilot-tethers': {
-            type: 'geojson',
-            data: { type: 'FeatureCollection', features: [] },
-          },
-        },
-        layers: [
-          {
-            id: 'bg',
-            type: 'background',
-            paint: { 'background-color': '#070b10' },
-          },
-          {
-            id: 'carto-tiles',
-            type: 'raster',
-            source: 'cartoDark',
-            paint: { 'raster-opacity': 0.92, 'raster-contrast': 0.08 },
-          },
-          {
-            id: 'local-zone-fill',
-            type: 'fill',
-            source: 'local-zones',
-            paint: {
-              'fill-color': '#10b981',
-              'fill-opacity': ['get', 'fillOpacity'],
-            },
-          },
-          {
-            id: 'local-zone-line',
-            type: 'line',
-            source: 'local-zones',
-            paint: {
-              'line-color': ['get', 'stroke'],
-              'line-width': 1.2,
-              'line-dasharray': [4, 4],
-              'line-opacity': 0.5,
-            },
-          },
-          {
-            id: 'camera-cones-fill',
-            type: 'fill',
-            source: 'camera-cones',
-            paint: {
-              'fill-color': '#ef4444',
-              'fill-opacity': 0.18,
-            },
-          },
-          {
-            id: 'fixed-cameras-halo',
-            type: 'circle',
-            source: 'fixed-cameras',
-            paint: {
-              'circle-radius': 10,
-              'circle-color': '#ef4444',
-              'circle-opacity': 0.18,
-            },
-          },
-          {
-            id: 'fixed-cameras-dot',
-            type: 'circle',
-            source: 'fixed-cameras',
-            paint: {
-              'circle-radius': 4.5,
-              'circle-color': '#f87171',
-              'circle-stroke-width': 1.5,
-              'circle-stroke-color': '#450a0a',
-            },
-          },
-          {
-            id: 'pilot-tethers-line',
-            type: 'line',
-            source: 'pilot-tethers',
-            paint: {
-              'line-color': '#c084fc',
-              'line-width': 1.5,
-              'line-dasharray': [2, 3],
-              'line-opacity': 0.75,
-            },
-          },
-          {
-            id: 'drone-trails-line',
-            type: 'line',
-            source: 'drone-trails',
-            paint: {
-              'line-color': '#fbbf24',
-              'line-width': 2.5,
-              'line-dasharray': [4, 2],
-            },
-          },
-        ],
-      },
+      style: styleForBasemap('dark'),
       center: [centerLon, centerLat],
-      zoom: 16.4, // Highly local street-block scale!
+      zoom: 16.4,
       pitch: 24,
     });
 
-    map.on('load', () => {
+    const onStyleReady = () => {
+      ensureOverlayLayers(map);
+      syncDynamicGeoData(map, snapshotRef.current);
       void refreshCameras(map);
-    });
+    };
+
+    map.on('style.load', onStyleReady);
     map.on('moveend', () => {
       void refreshCameras(map);
     });
@@ -271,9 +355,15 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       map.remove();
       mapRef.current = null;
     };
-  }, []);
+  }, [refreshCameras, syncDynamicGeoData]);
 
-  // Update dynamic overlays (operator real accuracy/range rings + drones + pilot tethers)
+  // Switch basemap cleanly (OpenFreeMap Dark / Liberty Streets / Esri Satellite — all zero API keys)
+  const switchBasemap = (next: BasemapId) => {
+    if (next === basemap) return;
+    setBasemap(next);
+    mapRef.current?.setStyle(styleForBasemap(next));
+  };
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -281,81 +371,10 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
     for (const m of markersRef.current) m.remove();
     markersRef.current = [];
 
-    const updateGeoSources = () => {
-      if (!map.isStyleLoaded()) return;
-
-      // Real geographic reference circles around operator: 40m immediate block & drone watch perimeter
-      const zonesSrc = map.getSource('local-zones') as maplibregl.GeoJSONSource | undefined;
-      if (zonesSrc && snapshot.operatorLocation) {
-        const { lat, lon } = snapshot.operatorLocation;
-        zonesSrc.setData({
-          type: 'FeatureCollection',
-          features: [
-            {
-              type: 'Feature',
-              geometry: { type: 'Polygon', coordinates: [makeCirclePolygon(lat, lon, 45)] },
-              properties: { stroke: '#34d399', fillOpacity: 0.06 },
-            },
-            {
-              type: 'Feature',
-              geometry: {
-                type: 'Polygon',
-                coordinates: [makeCirclePolygon(lat, lon, snapshot.settings.dronePerimeterM)],
-              },
-              properties: { stroke: '#38bdf8', fillOpacity: 0.015 },
-            },
-          ],
-        });
-      }
-
-      const drones = snapshot.sightings.filter((s) => s.drone !== undefined);
-      const trailSrc = map.getSource('drone-trails') as maplibregl.GeoJSONSource | undefined;
-      if (trailSrc) {
-        trailSrc.setData({
-          type: 'FeatureCollection',
-          features: drones
-            .filter((s) => (s.drone?.trail.length ?? 0) >= 2)
-            .map((s) => ({
-              type: 'Feature' as const,
-              geometry: {
-                type: 'LineString' as const,
-                coordinates: s.drone!.trail.map((pt) => [pt.lon, pt.lat]),
-              },
-              properties: { uasId: s.drone!.uasId },
-            })),
-        });
-      }
-
-      const tetherSrc = map.getSource('pilot-tethers') as maplibregl.GeoJSONSource | undefined;
-      if (tetherSrc) {
-        tetherSrc.setData({
-          type: 'FeatureCollection',
-          features: drones
-            .filter(
-              (s) => s.drone?.operatorLat !== undefined && s.drone?.operatorLon !== undefined,
-            )
-            .map((s) => ({
-              type: 'Feature' as const,
-              geometry: {
-                type: 'LineString' as const,
-                coordinates: [
-                  [s.drone!.lon, s.drone!.lat],
-                  [s.drone!.operatorLon!, s.drone!.operatorLat!],
-                ],
-              },
-              properties: {},
-            })),
-        });
-      }
-    };
-
     if (map.isStyleLoaded()) {
-      updateGeoSources();
-    } else {
-      map.once('load', updateGeoSources);
+      syncDynamicGeoData(map, snapshot);
     }
 
-    // Operator Beacon
     if (snapshot.operatorLocation) {
       const wrap = document.createElement('div');
       wrap.className = 'relative flex items-center justify-center';
@@ -370,7 +389,6 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       markersRef.current.push(m);
     }
 
-    // Drones & Pilots
     const drones = snapshot.sightings.filter((s) => s.drone !== undefined);
     for (const s of drones) {
       const d = s.drone!;
@@ -400,7 +418,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
         );
       }
     }
-  }, [snapshot, selectedKey, onSelectDevice]);
+  }, [snapshot, selectedKey, onSelectDevice, syncDynamicGeoData]);
 
   const flyScale = (preset: 'block' | 'neighborhood' | 'district') => {
     setZoomPreset(preset);
@@ -420,14 +438,14 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       <div ref={containerRef} className="w-full h-full" />
 
       {/* Bottom Center Clean Map Legend */}
-      <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 hidden md:flex items-center gap-4 px-3.5 py-1.5 rounded-full backdrop-blur-md bg-zinc-950/80 border border-white/10 text-xs text-zinc-300 shadow-xl">
+      <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 hidden xl:flex items-center gap-4 px-3.5 py-1.5 rounded-full backdrop-blur-md bg-zinc-950/80 border border-white/10 text-xs text-zinc-300 shadow-xl">
         <span className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-          Your Mac (45m ring)
+          Your Mac (45m)
         </span>
         <span className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
-          Mapped Cameras ({visibleCams} here · {totalCams.toLocaleString()} total)
+          Cameras ({visibleCams} here · {totalCams.toLocaleString()} total)
         </span>
         <span className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
@@ -435,8 +453,30 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
         </span>
       </div>
 
-      {/* Bottom-Right Local Scale Selector */}
-      <div className="absolute bottom-4 right-4 flex items-center gap-1.5">
+      {/* Bottom-Right Basemap + Local Scale Controls */}
+      <div className="absolute bottom-4 right-4 flex flex-wrap items-center justify-end gap-1.5">
+        <div className="flex items-center p-1 rounded-full backdrop-blur-md bg-zinc-950/85 border border-white/10 shadow-xl text-xs">
+          {(
+            [
+              ['dark', 'Dark'],
+              ['streets', 'Streets'],
+              ['satellite', 'Satellite'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => switchBasemap(id)}
+              className={`px-2.5 py-1 rounded-full transition ${
+                basemap === id
+                  ? 'bg-sky-500/20 text-sky-300 font-medium'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
         <div className="flex items-center p-1 rounded-full backdrop-blur-md bg-zinc-950/85 border border-white/10 shadow-xl text-xs">
           {(['block', 'neighborhood', 'district'] as const).map((p) => (
             <button

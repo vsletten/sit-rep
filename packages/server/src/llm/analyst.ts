@@ -81,6 +81,13 @@ export function parseHeuristicFilter(query: string): FilterQuery {
   return out;
 }
 
+export interface OllamaModelInfo {
+  name: string;
+  local: boolean;
+  sizeGb?: number;
+  runner?: string;
+}
+
 export class AnalystService {
   private engine: SitRepEngine;
   private store: SqliteStore;
@@ -88,6 +95,50 @@ export class AnalystService {
   constructor(engine: SitRepEngine, store: SqliteStore) {
     this.engine = engine;
     this.store = store;
+  }
+
+  async listOllamaModels(): Promise<{
+    reachable: boolean;
+    baseUrl: string;
+    models: OllamaModelInfo[];
+    error?: string;
+  }> {
+    const baseUrl = this.engine.getSettings().ollamaBaseUrl.replace(/\/+$/, '');
+    try {
+      const resp = await fetch(`${baseUrl}/api/tags`, {
+        signal: AbortSignal.timeout(4_000),
+      });
+      if (!resp.ok) {
+        return { reachable: false, baseUrl, models: [], error: `HTTP ${resp.status}` };
+      }
+      const data = (await resp.json()) as {
+        models?: Array<{
+          name: string;
+          size?: number;
+          remote_host?: string;
+          details?: { runner?: string };
+        }>;
+      };
+      const models: OllamaModelInfo[] = (data.models ?? []).map((m) => ({
+        name: m.name,
+        local: !m.remote_host && !m.name.endsWith(':cloud'),
+        sizeGb: m.size && m.size > 1_000_000 ? Number((m.size / 1e9).toFixed(1)) : undefined,
+        runner: m.details?.runner,
+      }));
+      // Prefer local on-device models first, smaller/faster local models ahead of giant ones
+      models.sort((a, b) => {
+        if (a.local !== b.local) return a.local ? -1 : 1;
+        return (a.sizeGb ?? 999) - (b.sizeGb ?? 999);
+      });
+      return { reachable: true, baseUrl, models };
+    } catch (err) {
+      return {
+        reachable: false,
+        baseUrl,
+        models: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   private shouldRedact(): boolean {
@@ -277,43 +328,75 @@ export class AnalystService {
       }
     }
 
-    // Ollama / local OpenAI-compatible endpoint
+    // Ollama native /api/chat with auto-discovery if configured model isn't installed
+    const base = settings.ollamaBaseUrl.replace(/\/+$/, '');
     try {
-      const base = settings.ollamaBaseUrl.replace(/\/+$/, '');
-      const resp = await fetch(`${base}/v1/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(25_000),
-        body: JSON.stringify({
-          model: settings.ollamaModel || 'llama3.2',
+      const discovered = await this.listOllamaModels();
+      if (!discovered.reachable) {
+        throw new Error(`Could not connect to Ollama at ${base} (${discovered.error ?? 'offline'})`);
+      }
+
+      const installedNames = discovered.models.map((m) => m.name);
+      let modelToUse = settings.ollamaModel.trim();
+      if (!modelToUse || (installedNames.length > 0 && !installedNames.includes(modelToUse))) {
+        const preferredLocal =
+          discovered.models.find((m) => m.local && m.name.toLowerCase().includes('gemma')) ??
+          discovered.models.find((m) => m.local) ??
+          discovered.models[0];
+        if (!preferredLocal) {
+          throw new Error('Ollama is running, but no models are installed (`ollama pull ...`).');
+        }
+        modelToUse = preferredLocal.name;
+        this.engine.updateSettings({ ollamaModel: modelToUse });
+      }
+
+      const callChat = async (includeThinkFlag: boolean) => {
+        const body: Record<string, unknown> = {
+          model: modelToUse,
+          stream: false,
           messages: [
             { role: 'system', content: SYSTEM_ANALYST_GUARDRAILS },
             { role: 'user', content: prompt },
           ],
-          temperature: 0.2,
-        }),
-      });
+          options: { temperature: 0.2 },
+        };
+        if (includeThinkFlag) body.think = false;
+        return fetch(`${base}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(120_000),
+          body: JSON.stringify(body),
+        });
+      };
+
+      let resp = await callChat(true);
+      if (!resp.ok && resp.status === 400) {
+        // Older Ollama versions or non-thinking models may reject `think: false`
+        resp = await callChat(false);
+      }
       if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
+        const errBody = await resp.text().catch(() => '');
+        throw new Error(`Ollama HTTP ${resp.status}${errBody ? `: ${errBody.slice(0, 180)}` : ''}`);
       }
       const data = (await resp.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
+        message?: { content?: string; thinking?: string };
       };
-      const content = data.choices?.[0]?.message?.content?.trim();
-      if (!content) throw new Error('Empty completion');
+      const content = data.message?.content?.trim();
+      if (!content) throw new Error('Ollama returned an empty response');
       return {
-        provider: `ollama (${settings.ollamaModel})`,
+        provider: `ollama (${modelToUse})`,
         redacted: false,
         usedFallback: false,
         text: content,
       };
-    } catch {
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
       return {
-        provider: 'onboard-heuristic (Ollama unreachable)',
+        provider: 'onboard-heuristic (Ollama error)',
         redacted: false,
         usedFallback: true,
         text:
-          `> **Local Ollama Note:** Could not reach \`${settings.ollamaBaseUrl}\` (model \`${settings.ollamaModel}\`). Start \`ollama serve\` for generative analysis, or set \`GEMINI_API_KEY\`. Showing deterministic onboard analyst readout:\n\n` +
+          `> **Ollama Error:** ${reason}\n\n` +
           fallbackBuilder(),
       };
     }

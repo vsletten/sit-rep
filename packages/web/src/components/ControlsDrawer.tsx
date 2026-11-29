@@ -38,11 +38,18 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
   const [newSsid, setNewSsid] = useState(snapshot.connectedWifi?.ssid ?? '');
   const [sigQuery, setSigQuery] = useState('');
   const [sweeping, setSweeping] = useState(false);
+  const [ollamaInfo, setOllamaInfo] = useState<{
+    reachable: boolean;
+    baseUrl: string;
+    models: Array<{ name: string; local: boolean; sizeGb?: number; runner?: string }>;
+    error?: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!open) return;
     void api.getTrusted().then((r) => setTrusted(r.networks));
     void api.getSignatures().then((r) => setFleets(r.fleets));
+    void api.getOllamaModels().then(setOllamaInfo).catch(() => null);
   }, [open]);
 
   if (!open) return null;
@@ -210,14 +217,60 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
               </div>
 
               {snapshot.settings.llmProvider === 'ollama' ? (
-                <div className="space-y-2">
-                  <label className="block text-zinc-400">Local Ollama Model Name</label>
-                  <input
-                    type="text"
-                    value={snapshot.settings.ollamaModel}
-                    onChange={(e) => patchSettings({ ollamaModel: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-zinc-100 font-mono"
-                  />
+                <div className="space-y-3">
+                  <div className="p-2.5 rounded-xl bg-zinc-900/70 border border-white/10 flex items-center justify-between text-[11px]">
+                    <span className="flex items-center gap-2 text-zinc-300">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          ollamaInfo?.reachable ? 'bg-emerald-400' : 'bg-amber-400'
+                        }`}
+                      />
+                      {ollamaInfo?.reachable
+                        ? `Ollama Connected (${ollamaInfo.models.length} models found)`
+                        : `Ollama status: ${ollamaInfo?.error ?? 'checking…'}`}
+                    </span>
+                    <button
+                      onClick={() => void api.getOllamaModels().then(setOllamaInfo)}
+                      className="text-emerald-400 hover:underline"
+                    >
+                      Refresh
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-zinc-400">Installed Ollama Model</label>
+                    {ollamaInfo?.reachable && ollamaInfo.models.length > 0 ? (
+                      <select
+                        value={snapshot.settings.ollamaModel || ollamaInfo.models[0].name}
+                        onChange={(e) => patchSettings({ ollamaModel: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-zinc-100 font-mono"
+                      >
+                        {ollamaInfo.models.map((m) => (
+                          <option key={m.name} value={m.name}>
+                            {m.name} {m.local ? `[Local${m.sizeGb ? ` · ${m.sizeGb}GB` : ''}]` : '[Cloud]'}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={snapshot.settings.ollamaModel}
+                        onChange={(e) => patchSettings({ ollamaModel: e.target.value })}
+                        placeholder="Auto-detect installed model…"
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-zinc-100 font-mono"
+                      />
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-zinc-400">Ollama Endpoint URL</label>
+                    <input
+                      type="text"
+                      value={snapshot.settings.ollamaBaseUrl}
+                      onChange={(e) => patchSettings({ ollamaBaseUrl: e.target.value })}
+                      className="w-full px-3 py-1.5 rounded-xl bg-zinc-900 border border-white/10 text-zinc-300 font-mono text-[11px]"
+                    />
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-3">

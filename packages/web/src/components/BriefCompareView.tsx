@@ -100,7 +100,7 @@ export const BriefCompareView: React.FC<BriefCompareViewProps> = ({
               briefing using{' '}
               <strong className="text-zinc-200">
                 {snapshot.settings.llmProvider === 'ollama'
-                  ? `Local Ollama (${snapshot.settings.ollamaModel})`
+                  ? `Local Ollama (${snapshot.settings.ollamaModel || 'Auto-detect'})`
                   : `Gemini (${snapshot.settings.redactCloudPayloads ? 'privacy-redacted' : 'raw'})`}
               </strong>
               .

@@ -289,6 +289,11 @@ export async function createSitRepServer(opts: {
         return;
       }
 
+      if (req.method === 'GET' && p === '/api/llm/models') {
+        sendJson(res, 200, await analyst.listOllamaModels());
+        return;
+      }
+
       if (req.method === 'POST' && p === '/api/llm/device') {
         const body = await readJsonBody(req);
         sendJson(res, 200, await analyst.analyzeDevice(String(body.key ?? '')));

@@ -1,0 +1,40 @@
+{
+  "name": "sit-rep",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/shared",
+    "packages/server",
+    "packages/web"
+  ],
+  "scripts": {
+    "dev:server": "node --experimental-strip-types --watch packages/server/src/index.ts",
+    "dev:web": "vite --config packages/web/vite.config.ts",
+    "build:web": "vite build --config packages/web/vite.config.ts",
+    "build:sensor": "bash sensors/macos-sensor/build-app.sh",
+    "start": "bash scripts/start-sitrep.sh",
+    "typecheck": "tsc -p packages/shared/tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json --noEmit && tsc -p packages/web/tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/ws": "^8.18.0",
+    "@vitejs/plugin-react": "^4.4.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  },
+  "dependencies": {
+    "@google/genai": "^3.6.1",
+    "lucide-react": "^0.487.0",
+    "maplibre-gl": "^5.2.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "ws": "^8.18.1"
+  }
+}

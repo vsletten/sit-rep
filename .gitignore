@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+sensors/macos-sensor/.build/
+sensors/macos-sensor/dist/
+.env

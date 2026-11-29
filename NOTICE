@@ -1,0 +1,20 @@
+sit-rep — Third-Party Notices & Attributions
+=============================================
+
+1. Fieldwatch & Radio Signature Interchange (RSI-1)
+   Copyright (c) 2026 Off Grid Pete LLC (https://github.com/OffGridPete/Fieldwatch)
+   Licensed under the MIT License.
+   `assets/fieldwatch-signatures.rsi` and protocol/lookup structures are adapted from
+   OffGridPete's Fieldwatch reference implementation.
+
+2. IEEE Registration Authority Assigned Numbers (`assets/radiodb.bin`)
+   Contains Organizationally Unique Identifiers (MA-L, MA-M, MA-S) and Company IDs (CID)
+   published by the IEEE Registration Authority.
+
+3. Bluetooth SIG Assigned Numbers (`assets/radiodb.bin`)
+   Contains Company Identifiers, 16-bit Service UUIDs, and GAP Appearance values
+   published by the Bluetooth Special Interest Group.
+
+4. OpenStreetMap Fixed Sensor & Camera Points (`assets/fieldwatch-sensors.geojson.gz`)
+   Data © OpenStreetMap contributors, licensed under the Open Data Commons Open Database
+   License (ODbL 1.0): https://www.openstreetmap.org/copyright

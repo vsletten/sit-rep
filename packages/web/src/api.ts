@@ -1,0 +1,133 @@
+import type {
+  AppSettings,
+  FilterQuery,
+  FixedSensorFeature,
+  Fleet,
+  LiveStateSnapshot,
+  Sighting,
+  SitDiffResult,
+  SitSummary,
+  TrustedNetworkProfile,
+} from '@sit-rep/shared';
+
+async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+  }
+  return (await res.json()) as T;
+}
+
+export interface LlmResponse {
+  provider: string;
+  redacted: boolean;
+  usedFallback: boolean;
+  text: string;
+}
+
+export const api = {
+  getState: () => jsonReq<LiveStateSnapshot>('/api/state'),
+  updateSettings: (patch: Partial<AppSettings>) =>
+    jsonReq<AppSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  ackAlert: (id: string) =>
+    jsonReq<{ ok: boolean }>('/api/alerts/ack', { method: 'POST', body: JSON.stringify({ id }) }),
+  annotateDevice: (patch: {
+    key: string;
+    customName?: string;
+    observerNote?: string;
+    mine?: boolean;
+    bookmarked?: boolean;
+  }) =>
+    jsonReq<{ sighting: Sighting | null }>('/api/devices/annotate', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
+  getFixedSensors: (minLat: number, minLon: number, maxLat: number, maxLon: number) =>
+    jsonReq<{ totalIndexed: number; features: FixedSensorFeature[] }>(
+      `/api/sensors/fixed?minLat=${minLat}&minLon=${minLon}&maxLat=${maxLat}&maxLon=${maxLon}&limit=450`,
+    ),
+  getSignatures: () => jsonReq<{ fleets: Fleet[] }>('/api/signatures'),
+  saveSignature: (fleet: Partial<Fleet>) =>
+    jsonReq<{ fleet: Fleet }>('/api/signatures', {
+      method: 'POST',
+      body: JSON.stringify(fleet),
+    }),
+  getTrusted: () => jsonReq<{ networks: TrustedNetworkProfile[] }>('/api/trusted'),
+  trustNetwork: (ssid: string, travels = false, learningFrozen = false) =>
+    jsonReq<{ networks: TrustedNetworkProfile[] }>('/api/trusted', {
+      method: 'POST',
+      body: JSON.stringify({ ssid, travels, learningFrozen }),
+    }),
+  setTrustedFrozen: (ssid: string, frozen: boolean) =>
+    jsonReq<{ networks: TrustedNetworkProfile[] }>('/api/trusted/freeze', {
+      method: 'PUT',
+      body: JSON.stringify({ ssid, frozen }),
+    }),
+  removeTrusted: (ssid: string) =>
+    jsonReq<{ networks: TrustedNetworkProfile[] }>(
+      `/api/trusted?ssid=${encodeURIComponent(ssid)}`,
+      { method: 'DELETE' },
+    ),
+  getSits: () => jsonReq<{ sits: SitSummary[] }>('/api/sits'),
+  startSit: (name: string, placeLabel?: string) =>
+    jsonReq<{ sit: SitSummary }>('/api/sits/start', {
+      method: 'POST',
+      body: JSON.stringify({ name, placeLabel }),
+    }),
+  stopSit: () => jsonReq<{ sit: SitSummary | null }>('/api/sits/stop', { method: 'POST' }),
+  snapshotSit: (name: string) =>
+    jsonReq<{ sit: SitSummary }>('/api/sits/snapshot', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  setBaseline: (sitId: string | null) =>
+    jsonReq<{ sits: SitSummary[] }>('/api/sits/baseline', {
+      method: 'POST',
+      body: JSON.stringify({ sitId }),
+    }),
+  importSit: (payload: unknown) =>
+    jsonReq<{ sit: SitSummary }>('/api/sits/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  diffSits: (left: string, right: string) =>
+    jsonReq<SitDiffResult>(
+      `/api/sits/diff?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`,
+    ),
+  triggerSweep: (iface = 'en0', durationSec = 15) =>
+    jsonReq<{ mode: string; message?: string }>('/api/pcap/sweep', {
+      method: 'POST',
+      body: JSON.stringify({ iface, durationSec }),
+    }),
+  analyzeDevice: (key: string) =>
+    jsonReq<LlmResponse>('/api/llm/device', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    }),
+  generateSitrep: (sitId?: string) =>
+    jsonReq<LlmResponse>('/api/llm/sitrep', {
+      method: 'POST',
+      body: JSON.stringify({ sitId }),
+    }),
+  analyzeDiff: (left: string, right: string) =>
+    jsonReq<LlmResponse>('/api/llm/diff', {
+      method: 'POST',
+      body: JSON.stringify({ left, right }),
+    }),
+  triageAlert: (alertId: string) =>
+    jsonReq<LlmResponse>('/api/llm/alert', {
+      method: 'POST',
+      body: JSON.stringify({ alertId }),
+    }),
+  parseNaturalFilter: (prompt: string) =>
+    jsonReq<{ filter: FilterQuery }>('/api/llm/filter', {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+    }),
+};

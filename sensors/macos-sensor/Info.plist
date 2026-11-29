@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.vsletten.sitrep.sensor</string>
+  <key>CFBundleName</key>
+  <string>SitRepSensor</string>
+  <key>CFBundleDisplayName</key>
+  <string>SIT-REP Sensor</string>
+  <key>CFBundleExecutable</key>
+  <string>SitRepSensor</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSLocationUsageDescription</key>
+  <string>SIT-REP uses Location Services so macOS CoreWLAN reveals nearby Wi-Fi SSIDs and BSSIDs for passive situational awareness.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>SIT-REP uses Location Services so macOS CoreWLAN reveals nearby Wi-Fi SSIDs and BSSIDs for passive situational awareness.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>SIT-REP listens passively to nearby Bluetooth LE advertisements to identify trackers, beacons, and Remote ID drones.</string>
+</dict>
+</plist>

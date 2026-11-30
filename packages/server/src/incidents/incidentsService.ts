@@ -380,6 +380,276 @@ export function parseTomTomIncidentsJson(
   return out;
 }
 
+function stripHtml(text: string): { clean: string; firstUrl?: string } {
+  const hrefMatch = text.match(/href=["']([^"']+)["']/i);
+  const clean = text
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { clean, firstUrl: hrefMatch?.[1] };
+}
+
+function pickProp(props: Record<string, unknown>, suffix: string): unknown {
+  if (suffix in props) return props[suffix];
+  const lower = suffix.toLowerCase();
+  for (const [k, v] of Object.entries(props)) {
+    const kl = k.toLowerCase();
+    if (kl === lower || kl.endsWith(`.${lower}`)) return v;
+  }
+  return undefined;
+}
+
+function extractLineAndMidpoint(
+  geom?: { type?: string; coordinates?: unknown },
+): { lat: number; lon: number; polyline?: number[][] } | null {
+  if (!geom || !Array.isArray(geom.coordinates)) return null;
+  if (geom.type === 'Point' && geom.coordinates.length >= 2) {
+    const lon = Number(geom.coordinates[0]);
+    const lat = Number(geom.coordinates[1]);
+    return Number.isFinite(lat) && Number.isFinite(lon) ? { lat, lon } : null;
+  }
+  let pts: number[][] | null = null;
+  if (geom.type === 'LineString') {
+    pts = (geom.coordinates as number[][]).filter(
+      (c) => Array.isArray(c) && c.length >= 2 && Number.isFinite(Number(c[0])) && Number.isFinite(Number(c[1])),
+    );
+  } else if (geom.type === 'MultiLineString') {
+    const first = (geom.coordinates as number[][][])[0];
+    if (Array.isArray(first)) {
+      pts = first.filter(
+        (c) => Array.isArray(c) && c.length >= 2 && Number.isFinite(Number(c[0])) && Number.isFinite(Number(c[1])),
+      );
+    }
+  }
+  if (!pts || pts.length === 0) return null;
+  const mid = pts[Math.floor(pts.length / 2)];
+  return {
+    lat: Number(mid[1]),
+    lon: Number(mid[0]),
+    polyline: pts.length >= 2 ? pts.map((c) => [Number(c[0]), Number(c[1])]) : undefined,
+  };
+}
+
+export function parseWsdotAlertsGeoJson(
+  raw: {
+    features?: Array<{
+      id?: string | number;
+      geometry?: { type?: string; coordinates?: unknown };
+      properties?: Record<string, unknown>;
+    }>;
+  },
+  centerLat: number,
+  centerLon: number,
+  isClosureLayer = false,
+  maxRadiusKm = 90,
+): LiveIncident[] {
+  const out: LiveIncident[] = [];
+  for (const f of raw.features ?? []) {
+    const loc = extractLineAndMidpoint(f.geometry);
+    if (!loc) continue;
+    const d = distKm(centerLat, centerLon, loc.lat, loc.lon);
+    if (d > maxRadiusKm) continue;
+
+    const p = f.properties ?? {};
+    const road = String(p.Road ?? '').trim();
+    const dir = String(p.RoadDirection ?? '').trim();
+    const catDesc = String(p.EventCategoryDescription ?? 'Road Alert').trim();
+    const closedFlag = Number(p.RoadClosedFlag ?? 0) === 1;
+    const { clean, firstUrl } = stripHtml(String(p.HeadlineMessage ?? catDesc));
+    const lower = `${catDesc} ${clean}`.toLowerCase();
+
+    const isEmergency =
+      isClosureLayer ||
+      closedFlag ||
+      lower.includes('collision') ||
+      lower.includes('crash') ||
+      lower.includes('blocking') ||
+      lower.includes('closed') ||
+      lower.includes('emergency') ||
+      lower.includes('fire') ||
+      lower.includes('police');
+
+    const severity: IncidentSeverity =
+      isClosureLayer || closedFlag || lower.includes('collision') || lower.includes('blocking')
+        ? 'severe'
+        : isEmergency || lower.includes('lane') || lower.includes('construction')
+          ? 'moderate'
+          : 'info';
+
+    const titleBase = [road, dir && dir !== 'Both Directions' ? dir : ''].filter(Boolean).join(' ');
+    const title = titleBase
+      ? `${titleBase} — ${isClosureLayer || closedFlag ? 'Road Closed' : catDesc}`
+      : catDesc;
+
+    const lastMod = Number(p.LastModifiedDate ?? 0);
+    out.push({
+      id: `wsdot:${String(p.OBJECTID ?? f.id ?? `${loc.lat}-${loc.lon}`)}`,
+      category: 'traffic',
+      severity,
+      title,
+      summary: clean.slice(0, 340),
+      source: 'WSDOT Live Road Alerts',
+      lat: loc.lat,
+      lon: loc.lon,
+      polyline: loc.polyline,
+      address: [road, dir].filter(Boolean).join(' · ') || 'Washington State Highway',
+      reportedAt: Number.isFinite(lastMod) && lastMod > 1_000_000_000_000 ? lastMod : Date.now(),
+      distanceKm: d,
+      url: firstUrl ?? 'https://wsdot.com/Travel/Real-time/Map/',
+    });
+  }
+  return out;
+}
+
+export function parseKingCountyRoadAlertsGeoJson(
+  raw: {
+    features?: Array<{
+      id?: string | number;
+      geometry?: { type?: string; coordinates?: unknown };
+      properties?: Record<string, unknown>;
+    }>;
+  },
+  centerLat: number,
+  centerLon: number,
+  maxRadiusKm = 90,
+): LiveIncident[] {
+  const byClosureId = new Map<string, LiveIncident>();
+  for (const f of raw.features ?? []) {
+    const loc = extractLineAndMidpoint(f.geometry);
+    if (!loc) continue;
+    const d = distKm(centerLat, centerLon, loc.lat, loc.lon);
+    if (d > maxRadiusKm) continue;
+
+    const p = f.properties ?? {};
+    const closureId = String(pickProp(p, 'ClosureID') ?? f.id ?? `${loc.lat}-${loc.lon}`);
+    const existing = byClosureId.get(closureId);
+    if (existing) {
+      // Keep the longest road segment polyline for a multi-segment closure
+      if ((loc.polyline?.length ?? 0) > (existing.polyline?.length ?? 0)) {
+        existing.polyline = loc.polyline;
+        existing.lat = loc.lat;
+        existing.lon = loc.lon;
+        existing.distanceKm = Math.min(existing.distanceKm ?? d, d);
+      }
+      continue;
+    }
+
+    const name = String(pickProp(p, 'ClosureName') ?? pickProp(p, 'LocationLimits') ?? 'King County Road Alert').trim();
+    const community = String(pickProp(p, 'Community') ?? '').trim();
+    const reason = String(pickProp(p, 'ClosureReason') ?? '').trim();
+    const statusText = String(pickProp(p, 'StatusOther') ?? pickProp(p, 'Comment') ?? '').trim();
+    const statusId = Number(pickProp(p, 'StatusID') ?? 0);
+    const modTs = Number(pickProp(p, 'DBModDate') ?? pickProp(p, 'ActualClosedDate') ?? 0);
+
+    const lower = `${reason} ${statusText}`.toLowerCase();
+    const isFullClosure =
+      statusId === 1 ||
+      lower.includes('closed to the public') ||
+      lower.includes('road closed') ||
+      lower.includes('washed out') ||
+      lower.includes('water over roadway');
+
+    const title = community ? `${community}: ${name}` : name;
+    const summaryParts = [reason && reason !== 'Other' ? reason : '', statusText].filter(Boolean);
+
+    byClosureId.set(closureId, {
+      id: `kcroad:${closureId}`,
+      category: 'traffic',
+      severity: isFullClosure ? 'severe' : 'moderate',
+      title: title.slice(0, 90),
+      summary: (summaryParts.join(' · ') || 'Active King County road restriction or closure.').slice(0, 320),
+      source: 'King County MyCommute Roads',
+      lat: loc.lat,
+      lon: loc.lon,
+      polyline: loc.polyline,
+      address: [community, String(pickProp(p, 'LocationLimits') ?? '')].filter(Boolean).join(' — ') || 'King County',
+      reportedAt: Number.isFinite(modTs) && modTs > 1_000_000_000_000 ? modTs : Date.now(),
+      distanceKm: d,
+      url: 'https://gismaps.kingcounty.gov/mycommute/',
+    });
+  }
+  return [...byClosureId.values()];
+}
+
+export function parsePseOutagesJson(
+  raw: {
+    PseMap?: Array<{
+      DataProvider?: {
+        Attributes?: Array<{ Name?: string; RefName?: string; Value?: string }>;
+        PointOfInterest?: {
+          Latitude?: string | number;
+          Longitude?: string | number;
+          Title?: string;
+          Id?: string;
+          PlannedOutage?: boolean;
+        };
+      };
+      Polygon?: Array<{ Latitude?: string | number; Longitude?: string | number }>;
+    }>;
+  },
+  centerLat: number,
+  centerLon: number,
+  maxRadiusKm = 90,
+): LiveIncident[] {
+  const out: LiveIncident[] = [];
+  for (const item of raw.PseMap ?? []) {
+    const poi = item.DataProvider?.PointOfInterest;
+    const lat = Number(poi?.Latitude);
+    const lon = Number(poi?.Longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const d = distKm(centerLat, centerLon, lat, lon);
+    if (d > maxRadiusKm) continue;
+
+    const attrs = new Map<string, string>();
+    for (const a of item.DataProvider?.Attributes ?? []) {
+      const k = (a.RefName || a.Name || '').toLowerCase();
+      if (k && a.Value) attrs.set(k, a.Value);
+    }
+
+    const area = poi?.Title?.trim() || 'Puget Sound';
+    const customersRaw = attrs.get('customers impacted') ?? '1';
+    const customers = Number(customersRaw.replace(/[^0-9]/g, '')) || 1;
+    const status = attrs.get('status') ?? 'Investigating';
+    const cause = attrs.get('cause') ?? 'Under investigation';
+    const etr = attrs.get('est. restoration time') ?? '';
+    const startStr = attrs.get('startdate') ?? attrs.get('start time') ?? '';
+
+    let polygon: number[][][] | undefined;
+    if (Array.isArray(item.Polygon) && item.Polygon.length >= 3) {
+      const ring = item.Polygon
+        .map((pt) => [Number(pt.Longitude), Number(pt.Latitude)])
+        .filter((c) => Number.isFinite(c[0]) && Number.isFinite(c[1]));
+      if (ring.length >= 3) {
+        const first = ring[0];
+        const last = ring[ring.length - 1];
+        if (first[0] !== last[0] || first[1] !== last[1]) {
+          ring.push([first[0], first[1]]);
+        }
+        polygon = [ring];
+      }
+    }
+
+    out.push({
+      id: `pse:${String(poi?.Id ?? `${lat}-${lon}`)}`,
+      category: 'power',
+      severity: customers >= 50 ? 'severe' : 'moderate',
+      title: `Power Outage — ${area} (${customers.toLocaleString()} affected)`,
+      summary: `${cause} · Status: ${status}${etr ? ` · Est. restore: ${etr}` : ''}${startStr ? ` · Started: ${startStr}` : ''}`,
+      source: 'Puget Sound Energy Outages',
+      lat,
+      lon,
+      polygon,
+      address: `${area}, WA`,
+      reportedAt: Date.now(),
+      distanceKm: d,
+      url: 'https://www.pse.com/en/outage/outage-map',
+    });
+  }
+  return out;
+}
+
 export function parseCustomGeoJson(
   raw: { features?: Array<{ id?: string | number; geometry?: { type?: string; coordinates?: unknown }; properties?: Record<string, unknown> }> },
   centerLat: number,
@@ -506,9 +776,77 @@ export class IncidentsService {
       }),
     ];
 
-    // 4. Auto-detected Regional Free 911 Fire/EMS & DOT Road Closures
+    // 4. Auto-detected Regional Free 911 Fire/EMS, DOT Road Closures & Utility Outages
+    // Washington State WSDOT Live Highway Alerts & Road Closures (I-90, I-405, SR-520, SR-18, statewide)
+    if (params.lat >= 45.4 && params.lat <= 49.1 && params.lon >= -124.8 && params.lon <= -116.8) {
+      tasks.push(
+        runFeed('wsdot', 'WSDOT Highway Alerts & Closures', async () => {
+          const geom = `${(params.lon - 0.9).toFixed(3)},${(params.lat - 0.65).toFixed(3)},${(params.lon + 0.9).toFixed(3)},${(params.lat + 0.65).toFixed(3)}`;
+          const qs = `where=1%3D1&geometry=${encodeURIComponent(geom)}&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=OBJECTID,Road,RoadDirection,EventCategoryDescription,HeadlineMessage,RoadClosedFlag,LastModifiedDate&resultRecordCount=80&f=geojson`;
+          const base =
+            'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoRoadAlerts/FeatureServer';
+          const [pRes, lRes, cRes] = await Promise.allSettled([
+            fetch(`${base}/0/query?${qs}`, { signal: AbortSignal.timeout(8_000) }).then((r) =>
+              r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)),
+            ),
+            fetch(`${base}/1/query?${qs}`, { signal: AbortSignal.timeout(8_000) }).then((r) =>
+              r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)),
+            ),
+            fetch(`${base}/2/query?${qs}`, { signal: AbortSignal.timeout(8_000) }).then((r) =>
+              r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)),
+            ),
+          ]);
+          const seen = new Set<string>();
+          const combined: LiveIncident[] = [];
+          const ingest = (items: LiveIncident[]) => {
+            for (const item of items) {
+              const dedupKey = `${item.title.toLowerCase()}|${item.summary.slice(0, 60).toLowerCase()}`;
+              if (seen.has(item.id) || seen.has(dedupKey)) continue;
+              seen.add(item.id);
+              seen.add(dedupKey);
+              combined.push(item);
+            }
+          };
+          if (cRes.status === 'fulfilled') ingest(parseWsdotAlertsGeoJson(cRes.value, params.lat, params.lon, true));
+          if (lRes.status === 'fulfilled') ingest(parseWsdotAlertsGeoJson(lRes.value, params.lat, params.lon, false));
+          if (pRes.status === 'fulfilled') ingest(parseWsdotAlertsGeoJson(pRes.value, params.lat, params.lon, false));
+          if (cRes.status === 'rejected' && lRes.status === 'rejected' && pRes.status === 'rejected') {
+            throw new Error('WSDOT FeatureServer unreachable');
+          }
+          return combined;
+        }),
+      );
+    }
+
+    // King County MyCommute Road Alerts & Closures (Eastside: Issaquah, Preston, Snoqualmie, Redmond/Cottage Lake, Maple Valley, etc.)
+    if (params.lat >= 47.05 && params.lat <= 47.85 && params.lon >= -122.55 && params.lon <= -121.05) {
+      tasks.push(
+        runFeed('kingco-roads', 'King County Road Closures', async () => {
+          const url =
+            'https://gismaps.kingcounty.gov/arcgis/rest/services/RoadAlerts/KingCo_Road_Alerts/MapServer/0/query?where=1%3D1&outFields=*&resultRecordCount=100&f=geojson';
+          const r = await fetch(url, { signal: AbortSignal.timeout(8_000) });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return parseKingCountyRoadAlertsGeoJson(await r.json(), params.lat, params.lon);
+        }),
+      );
+    }
+
+    // Puget Sound Energy Live Power Outages (Bellevue, Redmond, Kirkland, Issaquah, Preston, Eastside & Puget Sound)
+    if (params.lat >= 46.7 && params.lat <= 49.0 && params.lon >= -123.5 && params.lon <= -121.1) {
+      tasks.push(
+        runFeed('pse-outages', 'PSE Live Power Outages', async () => {
+          const r = await fetch(
+            'https://www.pse.com/api/sitecore/OutageMap/AnonymoussMapListView',
+            { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(8_000) },
+          );
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return parsePseOutagesJson(await r.json(), params.lat, params.lon);
+        }),
+      );
+    }
+
     // Seattle Metro Fire 911 CAD
-    if (params.lat >= 47.1 && params.lat <= 48.0 && params.lon >= -122.7 && params.lon <= -121.8) {
+    if (params.lat >= 47.1 && params.lat <= 48.0 && params.lon >= -122.7 && params.lon <= -121.7) {
       tasks.push(
         runFeed('seattle-911', 'Seattle Real-Time Fire 911', async () => {
           const r = await fetch(
@@ -583,11 +921,18 @@ export class IncidentsService {
     await Promise.allSettled(tasks);
 
     allIncidents.sort((a, b) => {
+      const distA = a.distanceKm ?? 999;
+      const distB = b.distanceKm ?? 999;
+      // Proximity band first so truly local incidents (< 18 km) aren't drowned out by distant metros
+      const bandA = distA <= 18 ? 0 : distA <= 45 ? 1 : 2;
+      const bandB = distB <= 18 ? 0 : distB <= 45 ? 1 : 2;
+      if (bandA !== bandB) return bandA - bandB;
+
       const sevOrder = { severe: 0, moderate: 1, info: 2 };
       if (sevOrder[a.severity] !== sevOrder[b.severity]) {
         return sevOrder[a.severity] - sevOrder[b.severity];
       }
-      return (a.distanceKm ?? 999) - (b.distanceKm ?? 999);
+      return distA - distB;
     });
 
     const response: IncidentsResponse = {

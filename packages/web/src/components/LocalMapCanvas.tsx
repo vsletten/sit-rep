@@ -117,8 +117,121 @@ function applyKindFilter(map: maplibregl.Map, kinds: FixedSensorKind[]): void {
   }
 }
 
+function makeIncidentBadgeCanvas(bg: string, glyph: 'cross' | 'road' | 'flame' | 'bolt' | 'quake' | 'warn' | 'pin'): ImageData | null {
+  const size = 56;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const cx = size / 2;
+  const cy = size / 2;
+
+  // Outer dark rim + crisp colored circle
+  ctx.beginPath();
+  ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+  ctx.fillStyle = '#09090b';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, 19, 0, Math.PI * 2);
+  ctx.fillStyle = bg;
+  ctx.fill();
+
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = 'rgba(255,255,255,0.88)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (glyph === 'cross') {
+    // 911 Fire/EMS medical/emergency cross
+    ctx.fillRect(cx - 3.5, cy - 10, 7, 20);
+    ctx.fillRect(cx - 10, cy - 3.5, 20, 7);
+  } else if (glyph === 'road') {
+    // Road closure / hazard bar + exclamation
+    ctx.fillStyle = '#09090b';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 10);
+    ctx.lineTo(cx + 10, cy + 8);
+    ctx.lineTo(cx - 10, cy + 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(cx - 1.5, cy - 4, 3, 6.5);
+    ctx.beginPath();
+    ctx.arc(cx, cy + 5, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (glyph === 'flame') {
+    // Wildfire teardrop flame
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 11);
+    ctx.bezierCurveTo(cx + 9, cy - 2, cx + 9, cy + 9, cx, cy + 10);
+    ctx.bezierCurveTo(cx - 9, cy + 9, cx - 9, cy - 2, cx, cy - 11);
+    ctx.fill();
+  } else if (glyph === 'bolt') {
+    // Power outage lightning bolt
+    ctx.beginPath();
+    ctx.moveTo(cx + 2, cy - 11);
+    ctx.lineTo(cx - 7, cy + 1);
+    ctx.lineTo(cx - 1, cy + 1);
+    ctx.lineTo(cx - 3, cy + 11);
+    ctx.lineTo(cx + 7, cy - 1);
+    ctx.lineTo(cx + 1, cy - 1);
+    ctx.closePath();
+    ctx.fill();
+  } else if (glyph === 'quake') {
+    // Seismic wave pulse
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx - 11, cy);
+    ctx.lineTo(cx - 6, cy);
+    ctx.lineTo(cx - 3, cy - 8);
+    ctx.lineTo(cx + 2, cy + 9);
+    ctx.lineTo(cx + 6, cy - 3);
+    ctx.lineTo(cx + 11, cy);
+    ctx.stroke();
+  } else if (glyph === 'warn') {
+    // Weather alert exclamation
+    ctx.fillRect(cx - 2, cy - 9, 4, 11);
+    ctx.beginPath();
+    ctx.arc(cx, cy + 7, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // Generic incident pin dot
+    ctx.beginPath();
+    ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  return ctx.getImageData(0, 0, size, size);
+}
+
+function ensureIncidentIcons(map: maplibregl.Map): void {
+  const defs: Array<[string, string, 'cross' | 'road' | 'flame' | 'bolt' | 'quake' | 'warn' | 'pin']> = [
+    ['inc-fire_ems', '#ef4444', 'cross'],
+    ['inc-traffic', '#f59e0b', 'road'],
+    ['inc-wildfire', '#f97316', 'flame'],
+    ['inc-power', '#a855f7', 'bolt'],
+    ['inc-quake', '#06b6d4', 'quake'],
+    ['inc-weather', '#38bdf8', 'warn'],
+    ['inc-custom', '#10b981', 'pin'],
+  ];
+  for (const [name, color, glyph] of defs) {
+    if (!map.hasImage(name)) {
+      const img = makeIncidentBadgeCanvas(color, glyph);
+      if (img) map.addImage(name, img, { pixelRatio: 2 });
+    }
+  }
+}
+
 function ensureOverlayLayers(map: maplibregl.Map): void {
   const emptyFc = { type: 'FeatureCollection' as const, features: [] };
+  ensureIncidentIcons(map);
 
   const kindColorExpr: maplibregl.ExpressionSpecification = [
     'match',
@@ -217,6 +330,24 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
     });
   }
 
+  const incidentColorExpr: maplibregl.ExpressionSpecification = [
+    'match',
+    ['get', 'category'],
+    'fire_ems',
+    '#ef4444',
+    'wildfire',
+    '#f97316',
+    'traffic',
+    '#f59e0b',
+    'power',
+    '#a855f7',
+    'quake',
+    '#06b6d4',
+    'weather',
+    '#38bdf8',
+    '#10b981',
+  ];
+
   if (!map.getSource('incident-polygons')) {
     map.addSource('incident-polygons', { type: 'geojson', data: emptyFc });
     map.addLayer({
@@ -224,8 +355,13 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
       type: 'fill',
       source: 'incident-polygons',
       paint: {
-        'fill-color': ['match', ['get', 'severity'], 'severe', '#ef4444', 'moderate', '#f59e0b', '#38bdf8'],
-        'fill-opacity': 0.14,
+        'fill-color': [
+          'case',
+          ['==', ['get', 'category'], 'power'],
+          '#a855f7',
+          ['match', ['get', 'severity'], 'severe', '#ef4444', 'moderate', '#f59e0b', '#38bdf8'],
+        ],
+        'fill-opacity': 0.16,
       },
     });
     map.addLayer({
@@ -233,7 +369,12 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
       type: 'line',
       source: 'incident-polygons',
       paint: {
-        'line-color': ['match', ['get', 'severity'], 'severe', '#f87171', 'moderate', '#fbbf24', '#38bdf8'],
+        'line-color': [
+          'case',
+          ['==', ['get', 'category'], 'power'],
+          '#c084fc',
+          ['match', ['get', 'severity'], 'severe', '#f87171', 'moderate', '#fbbf24', '#38bdf8'],
+        ],
         'line-width': 1.8,
         'line-dasharray': [3, 2],
       },
@@ -243,13 +384,64 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
   if (!map.getSource('incident-closures')) {
     map.addSource('incident-closures', { type: 'geojson', data: emptyFc });
     map.addLayer({
+      id: 'incident-closures-casing',
+      type: 'line',
+      source: 'incident-closures',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#09090b',
+        'line-width': 7,
+        'line-opacity': 0.85,
+      },
+    });
+    map.addLayer({
       id: 'incident-closures-line',
       type: 'line',
       source: 'incident-closures',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': '#facc15',
+        'line-color': ['match', ['get', 'severity'], 'severe', '#ef4444', '#facc15'],
         'line-width': 4,
-        'line-opacity': 0.9,
+        'line-opacity': 0.95,
+      },
+    });
+  }
+
+  if (!map.getSource('incident-points')) {
+    map.addSource('incident-points', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'incident-points-halo',
+      type: 'circle',
+      source: 'incident-points',
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 12, 14, 18],
+        'circle-color': incidentColorExpr,
+        'circle-opacity': 0.22,
+      },
+    });
+    map.addLayer({
+      id: 'incident-points-selected',
+      type: 'circle',
+      source: 'incident-points',
+      filter: ['==', ['get', 'id'], '__none__'],
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 15, 14, 21],
+        'circle-color': 'rgba(255,255,255,0.12)',
+        'circle-stroke-width': 3,
+        'circle-stroke-color': '#ffffff',
+      },
+    });
+    map.addLayer({
+      id: 'incident-points-icon',
+      type: 'symbol',
+      source: 'incident-points',
+      layout: {
+        'icon-image': ['concat', 'inc-', ['get', 'category']],
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 8, 0.72, 13, 0.95, 16, 1.08],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+        'icon-pitch-alignment': 'viewport',
+        'icon-rotation-alignment': 'viewport',
       },
     });
   }
@@ -272,19 +464,28 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
-  const incidentMarkersRef = useRef<maplibregl.Marker[]>([]);
   const camerasByIdRef = useRef<Map<string, FixedSensorFeature>>(new Map());
+  const incidentsByIdRef = useRef<Map<string, LiveIncident>>(new Map());
   const snapshotRef = useRef<LiveStateSnapshot>(snapshot);
   snapshotRef.current = snapshot;
   const incidentsRef = useRef<LiveIncident[]>(incidents);
   incidentsRef.current = incidents;
   const showIncidentsRef = useRef<boolean>(showIncidents);
   showIncidentsRef.current = showIncidents;
+  const selectedIncidentIdRef = useRef<string | null>(selectedIncidentId);
+  selectedIncidentIdRef.current = selectedIncidentId;
   const onViewportChangeRef = useRef(onViewportCenterChange);
   onViewportChangeRef.current = onViewportCenterChange;
+  const onSelectCameraRef = useRef(onSelectCamera);
+  onSelectCameraRef.current = onSelectCamera;
+  const onSelectIncidentRef = useRef(onSelectIncident);
+  onSelectIncidentRef.current = onSelectIncident;
+  const onSelectDeviceRef = useRef(onSelectDevice);
+  onSelectDeviceRef.current = onSelectDevice;
 
   const [sensorStats, setSensorStats] = useState<FixedSensorStats | null>(null);
   const [visibleCount, setVisibleCount] = useState(0);
+  const [hoveredIncident, setHoveredIncident] = useState<LiveIncident | null>(null);
   const [enabledKinds, setEnabledKinds] = useState<FixedSensorKind[]>([
     'plate',
     'camera',
@@ -306,6 +507,82 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
 
   const centerLat = snapshot.operatorLocation?.lat ?? 37.7749;
   const centerLon = snapshot.operatorLocation?.lon ?? -122.4194;
+
+  const syncIncidentGeoData = useCallback(
+    (map: maplibregl.Map, list: LiveIncident[], show: boolean, selId: string | null) => {
+      const lookup = new Map<string, LiveIncident>();
+      for (const i of list) lookup.set(i.id, i);
+      incidentsByIdRef.current = lookup;
+
+      if (!styleReadyRef.current) return;
+      ensureOverlayLayers(map);
+
+      const activeList = show ? list : [];
+
+      const polySrc = map.getSource('incident-polygons') as maplibregl.GeoJSONSource | undefined;
+      if (polySrc) {
+        polySrc.setData({
+          type: 'FeatureCollection',
+          features: activeList
+            .filter((i) => i.polygon && i.polygon.length > 0)
+            .map((i) => ({
+              type: 'Feature' as const,
+              geometry: { type: 'Polygon' as const, coordinates: i.polygon! },
+              properties: { id: i.id, category: i.category, severity: i.severity },
+            })),
+        });
+      }
+
+      const closureSrc = map.getSource('incident-closures') as maplibregl.GeoJSONSource | undefined;
+      if (closureSrc) {
+        closureSrc.setData({
+          type: 'FeatureCollection',
+          features: activeList
+            .filter(
+              (i) =>
+                (i.polyline && i.polyline.length >= 2) ||
+                (i.endLat !== undefined && i.endLon !== undefined),
+            )
+            .map((i) => ({
+              type: 'Feature' as const,
+              geometry: {
+                type: 'LineString' as const,
+                coordinates:
+                  i.polyline && i.polyline.length >= 2
+                    ? i.polyline
+                    : [
+                        [i.lon, i.lat],
+                        [i.endLon!, i.endLat!],
+                      ],
+              },
+              properties: { id: i.id, severity: i.severity },
+            })),
+        });
+      }
+
+      const pointSrc = map.getSource('incident-points') as maplibregl.GeoJSONSource | undefined;
+      if (pointSrc) {
+        pointSrc.setData({
+          type: 'FeatureCollection',
+          features: activeList.map((i) => ({
+            type: 'Feature' as const,
+            geometry: { type: 'Point' as const, coordinates: [i.lon, i.lat] },
+            properties: {
+              id: i.id,
+              category: i.category,
+              severity: i.severity,
+              title: i.title,
+            },
+          })),
+        });
+      }
+
+      if (map.getLayer('incident-points-selected')) {
+        map.setFilter('incident-points-selected', ['==', ['get', 'id'], selId ?? '__none__']);
+      }
+    },
+    [],
+  );
 
   const syncDynamicGeoData = useCallback((map: maplibregl.Map, snap: LiveStateSnapshot) => {
     if (!styleReadyRef.current) return;
@@ -482,6 +759,12 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       ensureOverlayLayers(map);
       applyKindFilter(map, enabledKindsRef.current);
       syncDynamicGeoData(map, snapshotRef.current);
+      syncIncidentGeoData(
+        map,
+        incidentsRef.current,
+        showIncidentsRef.current,
+        selectedIncidentIdRef.current,
+      );
       void refreshCameras(map);
       emitViewport();
     };
@@ -495,7 +778,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       const id = e.features?.[0]?.properties?.id;
       if (typeof id === 'string') {
         const cam = camerasByIdRef.current.get(id);
-        if (cam) onSelectCamera(cam);
+        if (cam) onSelectCameraRef.current(cam);
       }
     });
     map.on('mouseenter', 'fixed-cameras-dot', () => {
@@ -505,102 +788,68 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       map.getCanvas().style.cursor = '';
     });
 
+    const handleIncidentClick = (e: maplibregl.MapLayerMouseEvent) => {
+      const id = e.features?.[0]?.properties?.id;
+      if (typeof id === 'string') {
+        const inc = incidentsByIdRef.current.get(id);
+        if (inc) onSelectIncidentRef.current(inc);
+      }
+    };
+    const handleIncidentEnter = (e: maplibregl.MapLayerMouseEvent) => {
+      map.getCanvas().style.cursor = 'pointer';
+      const id = e.features?.[0]?.properties?.id;
+      if (typeof id === 'string') {
+        const inc = incidentsByIdRef.current.get(id) ?? null;
+        setHoveredIncident(inc);
+      }
+    };
+    const handleIncidentLeave = () => {
+      map.getCanvas().style.cursor = '';
+      setHoveredIncident(null);
+    };
+
+    for (const layerId of ['incident-points-icon', 'incident-points-halo', 'incident-closures-line']) {
+      map.on('click', layerId, handleIncidentClick);
+      map.on('mouseenter', layerId, handleIncidentEnter);
+      map.on('mouseleave', layerId, handleIncidentLeave);
+    }
+
     mapRef.current = map;
     return () => {
       map.remove();
       mapRef.current = null;
     };
-  }, [refreshCameras, syncDynamicGeoData]);
+  }, [refreshCameras, syncDynamicGeoData, syncIncidentGeoData]);
 
   // Fly smoothly to selected incident when clicked in the left deck
   useEffect(() => {
     if (!focusCoords || !mapRef.current) return;
     mapRef.current.flyTo({
       center: [focusCoords.lon, focusCoords.lat],
-      zoom: Math.max(mapRef.current.getZoom(), 14.8),
+      zoom: Math.max(mapRef.current.getZoom(), 14.2),
       duration: 650,
     });
   }, [focusCoords?.seq]);
 
-  // Render live incident polygons, road closure segments, and clickable badges
+  // Sync live incident polygons, road closure polylines, and GPU-rendered icons
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    syncIncidentGeoData(map, incidents, showIncidents, selectedIncidentIdRef.current);
+  }, [incidents, showIncidents, syncIncidentGeoData]);
 
-    for (const m of incidentMarkersRef.current) m.remove();
-    incidentMarkersRef.current = [];
-
-    const activeList = showIncidents ? incidents : [];
-
-    if (styleReadyRef.current) {
-      ensureOverlayLayers(map);
-      const polySrc = map.getSource('incident-polygons') as maplibregl.GeoJSONSource | undefined;
-      if (polySrc) {
-        polySrc.setData({
-          type: 'FeatureCollection',
-          features: activeList
-            .filter((i) => i.polygon && i.polygon.length > 0)
-            .map((i) => ({
-              type: 'Feature' as const,
-              geometry: { type: 'Polygon' as const, coordinates: i.polygon! },
-              properties: { id: i.id, severity: i.severity },
-            })),
-        });
-      }
-
-      const closureSrc = map.getSource('incident-closures') as maplibregl.GeoJSONSource | undefined;
-      if (closureSrc) {
-        closureSrc.setData({
-          type: 'FeatureCollection',
-          features: activeList
-            .filter((i) => i.endLat !== undefined && i.endLon !== undefined)
-            .map((i) => ({
-              type: 'Feature' as const,
-              geometry: {
-                type: 'LineString' as const,
-                coordinates: [
-                  [i.lon, i.lat],
-                  [i.endLon!, i.endLat!],
-                ],
-              },
-              properties: { id: i.id },
-            })),
-        });
-      }
+  // Update selected incident highlight ring instantaneously with zero marker teardown
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+    if (map.getLayer('incident-points-selected')) {
+      map.setFilter('incident-points-selected', [
+        '==',
+        ['get', 'id'],
+        selectedIncidentId ?? '__none__',
+      ]);
     }
-
-    for (const inc of activeList.slice(0, 80)) {
-      const isSelected = inc.id === selectedIncidentId;
-      const emoji =
-        inc.category === 'fire_ems'
-          ? '🚒'
-          : inc.category === 'traffic'
-            ? '🚧'
-            : inc.category === 'wildfire'
-              ? '🔥'
-              : inc.category === 'quake'
-                ? '⚡'
-                : inc.category === 'weather'
-                  ? '⚠️'
-                  : '📍';
-      const borderColor =
-        inc.category === 'fire_ems' || inc.category === 'wildfire'
-          ? 'border-red-400/80 text-red-200'
-          : inc.category === 'traffic'
-            ? 'border-yellow-400/80 text-yellow-200'
-            : 'border-sky-400/80 text-sky-200';
-      const btn = document.createElement('button');
-      btn.className = `px-1.5 py-0.5 rounded-lg bg-zinc-950/92 border shadow-xl text-[11px] font-medium cursor-pointer transition flex items-center gap-1 ${
-        isSelected ? 'border-white scale-110 ring-2 ring-rose-400/60' : borderColor
-      }`;
-      btn.textContent = `${emoji} ${inc.title.slice(0, 18)}`;
-      btn.title = `${inc.title} (${inc.source})`;
-      btn.onclick = () => onSelectIncident(inc);
-      incidentMarkersRef.current.push(
-        new maplibregl.Marker({ element: btn }).setLngLat([inc.lon, inc.lat]).addTo(map),
-      );
-    }
-  }, [incidents, showIncidents, selectedIncidentId, onSelectIncident]);
+  }, [selectedIncidentId]);
 
   // Immediately filter rendered MapLibre layers + refresh viewport query whenever toggles change
   useEffect(() => {
@@ -717,6 +966,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
     for (const s of drones) {
       const d = s.drone!;
       const isSelected = s.key === selectedKey;
+      const droneWrap = document.createElement('div');
       const droneBtn = document.createElement('button');
       droneBtn.className = `px-2 py-0.5 rounded-full font-mono text-[11px] font-bold shadow-xl cursor-pointer transition border ${
         isSelected
@@ -724,25 +974,28 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
           : 'bg-zinc-950/90 text-amber-300 border-amber-400/70 hover:bg-amber-400 hover:text-zinc-950'
       }`;
       droneBtn.textContent = `✈ ${d.altM !== undefined ? `${Math.round(d.altM)}m` : 'UAS'}`;
-      droneBtn.onclick = () => onSelectDevice(s.key);
+      droneBtn.onclick = () => onSelectDeviceRef.current(s.key);
+      droneWrap.appendChild(droneBtn);
       markersRef.current.push(
-        new maplibregl.Marker({ element: droneBtn }).setLngLat([d.lon, d.lat]).addTo(map),
+        new maplibregl.Marker({ element: droneWrap }).setLngLat([d.lon, d.lat]).addTo(map),
       );
 
       if (d.operatorLat !== undefined && d.operatorLon !== undefined) {
+        const pilotWrap = document.createElement('div');
         const pilotEl = document.createElement('button');
         pilotEl.className =
           'px-2 py-0.5 rounded-full bg-purple-950/90 text-purple-200 border border-purple-400/70 font-mono text-[10px] shadow-lg cursor-pointer';
         pilotEl.textContent = 'Pilot';
-        pilotEl.onclick = () => onSelectDevice(s.key);
+        pilotEl.onclick = () => onSelectDeviceRef.current(s.key);
+        pilotWrap.appendChild(pilotEl);
         markersRef.current.push(
-          new maplibregl.Marker({ element: pilotEl })
+          new maplibregl.Marker({ element: pilotWrap })
             .setLngLat([d.operatorLon, d.operatorLat])
             .addTo(map),
         );
       }
     }
-  }, [snapshot, selectedKey, onSelectDevice, syncDynamicGeoData]);
+  }, [snapshot, selectedKey, syncDynamicGeoData]);
 
   const flyScale = (preset: 'block' | 'neighborhood' | 'district') => {
     setZoomPreset(preset);
@@ -782,6 +1035,15 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
         </button>
         {placeMsg && <span className="text-amber-300 px-1.5">{placeMsg}</span>}
       </form>
+
+      {/* Hover Preview Pill for GPU-rendered Incident Pins & Closures */}
+      {hoveredIncident && (
+        <div className="pointer-events-none absolute bottom-16 left-1/2 -translate-x-1/2 z-10 px-3 py-1.5 rounded-full backdrop-blur-xl bg-zinc-950/92 border border-white/15 shadow-2xl text-xs flex items-center gap-2 max-w-md">
+          <span className="font-semibold text-zinc-100 truncate">{hoveredIncident.title}</span>
+          <span className="text-zinc-500">·</span>
+          <span className="text-zinc-400 shrink-0 text-[11px]">{hoveredIncident.source}</span>
+        </div>
+      )}
 
       {/* Bottom-Center Interactive Color-Coded Sensor Legend & Toggles */}
       <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-full backdrop-blur-xl bg-zinc-950/85 border border-white/10 text-[11px] shadow-2xl">

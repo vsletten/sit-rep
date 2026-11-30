@@ -440,6 +440,7 @@ export type IncidentCategory =
   | 'weather'
   | 'wildfire'
   | 'quake'
+  | 'power'
   | 'custom';
 
 export type IncidentSeverity = 'info' | 'moderate' | 'severe';
@@ -455,6 +456,7 @@ export interface LiveIncident {
   lon: number;
   endLat?: number;
   endLon?: number;
+  polyline?: number[][];
   polygon?: number[][][];
   address?: string;
   reportedAt: number;

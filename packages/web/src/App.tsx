@@ -137,21 +137,21 @@ export const App: React.FC = () => {
     [refreshIncidents],
   );
 
-  const handleSelectDevice = (key: string) => {
+  const handleSelectDevice = useCallback((key: string) => {
     setSelectedCamera(null);
     setSelectedIncident(null);
     setSelectedKey(key);
     setAnalystOutput(null);
-  };
+  }, []);
 
-  const handleSelectCamera = (cam: FixedSensorFeature) => {
+  const handleSelectCamera = useCallback((cam: FixedSensorFeature) => {
     setSelectedKey(null);
     setSelectedIncident(null);
     setAnalystOutput(null);
     setSelectedCamera(cam);
-  };
+  }, []);
 
-  const handleSelectIncident = (inc: LiveIncident, shouldFly = false) => {
+  const handleSelectIncident = useCallback((inc: LiveIncident, shouldFly = false) => {
     setSelectedKey(null);
     setSelectedCamera(null);
     setAnalystOutput(null);
@@ -159,7 +159,17 @@ export const App: React.FC = () => {
     if (shouldFly) {
       setFocusCoords((prev) => ({ lat: inc.lat, lon: inc.lon, seq: (prev?.seq ?? 0) + 1 }));
     }
-  };
+  }, []);
+
+  const handleSelectIncidentFromMap = useCallback(
+    (inc: LiveIncident) => handleSelectIncident(inc, false),
+    [handleSelectIncident],
+  );
+
+  const handleSelectIncidentFromDeck = useCallback(
+    (inc: LiveIncident) => handleSelectIncident(inc, true),
+    [handleSelectIncident],
+  );
 
   const handleAskDeviceAi = async (key: string) => {
     setAnalystLoading(true);
@@ -297,7 +307,7 @@ export const App: React.FC = () => {
             focusCoords={focusCoords}
             onSelectDevice={handleSelectDevice}
             onSelectCamera={handleSelectCamera}
-            onSelectIncident={(inc) => handleSelectIncident(inc, false)}
+            onSelectIncident={handleSelectIncidentFromMap}
             onLocationUpdated={() => {
               void refreshState();
               void refreshIncidents(true);
@@ -313,7 +323,7 @@ export const App: React.FC = () => {
             selectedKey={selectedKey}
             selectedIncidentId={selectedIncident?.id ?? null}
             onSelect={handleSelectDevice}
-            onSelectIncident={(inc) => handleSelectIncident(inc, true)}
+            onSelectIncident={handleSelectIncidentFromDeck}
             onOpenControls={() => setControlsOpen(true)}
           />
           <ContextDetailCard

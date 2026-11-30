@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   parseCaltransLcsJson,
   parseCustomGeoJson,
+  parseKingCountyRoadAlertsGeoJson,
   parseNwsAlertsGeoJson,
+  parsePseOutagesJson,
   parseSeattleFire911Json,
   parseTomTomIncidentsJson,
   parseUsgsQuakesGeoJson,
+  parseWsdotAlertsGeoJson,
   pickCaltransDistrict,
 } from '../src/incidents/incidentsService.ts';
 
@@ -185,5 +188,114 @@ describe('IncidentsService Parsers', () => {
     );
     expect(custom).toHaveLength(1);
     expect(custom[0].category).toBe('custom');
+  });
+
+  it('parses Eastside WA feeds: WSDOT highway alerts/closures, King County roads, and PSE power outages', () => {
+    // Center in Issaquah / Bellevue Eastside
+    const eastLat = 47.5301;
+    const eastLon = -122.0326;
+
+    const wsdot = parseWsdotAlertsGeoJson(
+      {
+        features: [
+          {
+            id: 5001,
+            geometry: {
+              type: 'LineString',
+              coordinates: [
+                [-121.935, 47.52],
+                [-121.931, 47.525],
+                [-121.927, 47.53],
+              ],
+            },
+            properties: {
+              OBJECTID: 5001,
+              Road: 'I-90',
+              RoadDirection: 'Eastbound',
+              EventCategoryDescription: 'Collision',
+              HeadlineMessage:
+                'Blocking collision near Preston exit. See <a href="https://wsdot.wa.gov/travel">WSDOT Map</a>.',
+              RoadClosedFlag: 1,
+              LastModifiedDate: Date.now(),
+            },
+          },
+        ],
+      },
+      eastLat,
+      eastLon,
+      true,
+    );
+    expect(wsdot).toHaveLength(1);
+    expect(wsdot[0].category).toBe('traffic');
+    expect(wsdot[0].severity).toBe('severe');
+    expect(wsdot[0].polyline).toHaveLength(3);
+    expect(wsdot[0].summary).not.toContain('<a');
+    expect(wsdot[0].url).toBe('https://wsdot.wa.gov/travel');
+
+    const kc = parseKingCountyRoadAlertsGeoJson(
+      {
+        features: [
+          {
+            id: 650822,
+            geometry: {
+              type: 'LineString',
+              coordinates: [
+                [-122.08, 47.74],
+                [-122.07, 47.742],
+              ],
+            },
+            properties: {
+              'roads.CurrentClosures_View.ClosureID': 2807,
+              'roads.CurrentClosures_View.ClosureName': 'NE 165th St',
+              'roads.CurrentClosures_View.Community': 'Cottage Lake',
+              'roads.CurrentClosures_View.ClosureReason': 'Water over roadway',
+              'roads.CurrentClosures_View.StatusID': 1,
+              'roads.CurrentClosures_View.StatusOther': 'This road is closed to the public.',
+            },
+          },
+        ],
+      },
+      eastLat,
+      eastLon,
+    );
+    expect(kc).toHaveLength(1);
+    expect(kc[0].severity).toBe('severe');
+    expect(kc[0].title).toContain('Cottage Lake');
+    expect(kc[0].polyline).toHaveLength(2);
+
+    const pse = parsePseOutagesJson(
+      {
+        PseMap: [
+          {
+            DataProvider: {
+              Attributes: [
+                { RefName: 'Customers impacted', Value: '84' },
+                { RefName: 'Status', Value: 'Crew onsite' },
+                { RefName: 'Cause', Value: 'Trees / vegetation' },
+                { RefName: 'Est. Restoration time', Value: '11/29 09:30 PM' },
+              ],
+              PointOfInterest: {
+                Latitude: '47.61439',
+                Longitude: '-122.17590',
+                Title: 'Bellevue',
+                Id: 'INC1135511839',
+              },
+            },
+            Polygon: [
+              { Latitude: '47.614', Longitude: '-122.176' },
+              { Latitude: '47.615', Longitude: '-122.175' },
+              { Latitude: '47.613', Longitude: '-122.174' },
+            ],
+          },
+        ],
+      },
+      eastLat,
+      eastLon,
+    );
+    expect(pse).toHaveLength(1);
+    expect(pse[0].category).toBe('power');
+    expect(pse[0].severity).toBe('severe');
+    expect(pse[0].title).toContain('Bellevue');
+    expect(pse[0].polygon?.[0]).toHaveLength(4);
   });
 });

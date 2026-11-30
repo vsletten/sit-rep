@@ -92,13 +92,15 @@ export const ContextDetailCard: React.FC<ContextDetailCardProps> = ({
                 ? 'Live First Responder Dispatch'
                 : selectedIncident.category === 'traffic'
                   ? 'Road Closure / Traffic Incident'
-                  : selectedIncident.category === 'wildfire'
-                    ? 'Active Fire Incident'
-                    : selectedIncident.category === 'quake'
-                      ? 'Seismic Activity'
-                      : selectedIncident.category === 'weather'
-                        ? 'NWS Active Hazard Alert'
-                        : 'Local Incident Report'}
+                  : selectedIncident.category === 'power'
+                    ? 'Live Utility Power Outage'
+                    : selectedIncident.category === 'wildfire'
+                      ? 'Active Fire Incident'
+                      : selectedIncident.category === 'quake'
+                        ? 'Seismic Activity'
+                        : selectedIncident.category === 'weather'
+                          ? 'NWS Active Hazard Alert'
+                          : 'Local Incident Report'}
             </div>
             <h3 className="text-base font-bold text-zinc-100 mt-0.5 leading-snug">
               {selectedIncident.title}

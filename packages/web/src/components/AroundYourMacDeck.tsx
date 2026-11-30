@@ -220,11 +220,13 @@ export const AroundYourMacDeck: React.FC<AroundYourMacDeckProps> = ({
                     ? '911 Fire/EMS'
                     : inc.category === 'traffic'
                       ? 'Road/Traffic'
-                      : inc.category === 'wildfire'
-                        ? 'Fire'
-                        : inc.category === 'quake'
-                          ? 'Quake'
-                          : 'Alert';
+                      : inc.category === 'power'
+                        ? 'Power Outage'
+                        : inc.category === 'wildfire'
+                          ? 'Fire'
+                          : inc.category === 'quake'
+                            ? 'Quake'
+                            : 'Alert';
                 return (
                   <button
                     key={inc.id}

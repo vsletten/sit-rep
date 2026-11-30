@@ -8,6 +8,7 @@ import type { FixedSensorKind, Fleet, SensorEvent } from '@sit-rep/shared';
 import { SqliteStore, computeSitDiff } from './storage/sqliteStore.ts';
 import { SitRepEngine } from './engine/liveEngine.ts';
 import { AnalystService, parseHeuristicFilter } from './llm/analyst.ts';
+import { IncidentsService } from './incidents/incidentsService.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
@@ -61,7 +62,8 @@ export async function createSitRepServer(opts: {
     enableHostProbes: opts.enableHostProbes,
     enableSimulation: opts.enableSimulation,
   });
-  const analyst = new AnalystService(engine, store);
+  const incidentsService = new IncidentsService();
+  const analyst = new AnalystService(engine, store, incidentsService);
 
   const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
@@ -141,6 +143,35 @@ export async function createSitRepServer(opts: {
           stats,
           features: engine.sensorsGeo.inBounds(minLat, minLon, maxLat, maxLon, limit, kinds),
         });
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/incidents') {
+        const settings = engine.getSettings();
+        if (!settings.incidentsEnabled) {
+          sendJson(res, 200, { updatedAt: Date.now(), feeds: [], incidents: [] });
+          return;
+        }
+        const snap = engine.getSnapshot();
+        const lat = Number(url.searchParams.get('lat') ?? snap.operatorLocation?.lat ?? 37.7749);
+        const lon = Number(url.searchParams.get('lon') ?? snap.operatorLocation?.lon ?? -122.4194);
+        const minLat = Number(url.searchParams.get('minLat') ?? lat - 0.25);
+        const minLon = Number(url.searchParams.get('minLon') ?? lon - 0.25);
+        const maxLat = Number(url.searchParams.get('maxLat') ?? lat + 0.25);
+        const maxLon = Number(url.searchParams.get('maxLon') ?? lon + 0.25);
+        const force = url.searchParams.get('force') === '1';
+        const data = await incidentsService.fetchForArea({
+          lat,
+          lon,
+          minLat,
+          minLon,
+          maxLat,
+          maxLon,
+          tomtomApiKey: settings.tomtomApiKey,
+          customFeedUrl: settings.customIncidentFeedUrl,
+          force,
+        });
+        sendJson(res, 200, data);
         return;
       }
 

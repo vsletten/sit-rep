@@ -5,6 +5,7 @@ import type {
   FixedSensorKind,
   FixedSensorStats,
   Fleet,
+  IncidentsResponse,
   LiveStateSnapshot,
   Sighting,
   SitDiffResult,
@@ -87,6 +88,26 @@ export const api = {
     jsonReq<{ results: Array<{ lat: number; lon: number; displayName: string }> }>(
       `/api/geocode?q=${encodeURIComponent(q)}`,
     ),
+  getIncidents: (params: {
+    lat: number;
+    lon: number;
+    minLat?: number;
+    minLon?: number;
+    maxLat?: number;
+    maxLon?: number;
+    force?: boolean;
+  }) => {
+    const qs = new URLSearchParams({
+      lat: String(params.lat),
+      lon: String(params.lon),
+    });
+    if (params.minLat !== undefined) qs.set('minLat', String(params.minLat));
+    if (params.minLon !== undefined) qs.set('minLon', String(params.minLon));
+    if (params.maxLat !== undefined) qs.set('maxLat', String(params.maxLat));
+    if (params.maxLon !== undefined) qs.set('maxLon', String(params.maxLon));
+    if (params.force) qs.set('force', '1');
+    return jsonReq<IncidentsResponse>(`/api/incidents?${qs.toString()}`);
+  },
   getSignatures: () => jsonReq<{ fleets: Fleet[] }>('/api/signatures'),
   saveSignature: (fleet: Partial<Fleet>) =>
     jsonReq<{ fleet: Fleet }>('/api/signatures', {

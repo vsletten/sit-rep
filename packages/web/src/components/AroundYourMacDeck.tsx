@@ -8,27 +8,33 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react';
-import { matchesFilter, type FilterQuery, type SensorHealth, type Sighting } from '@sit-rep/shared';
+import { matchesFilter, type FilterQuery, type LiveIncident, type SensorHealth, type Sighting } from '@sit-rep/shared';
 import { bucketOf, getCloseness, humanSubtitle, humanTitle } from '../humanize.ts';
 import { api } from '../api.ts';
 
 interface AroundYourMacDeckProps {
   sightings: Sighting[];
+  incidents: LiveIncident[];
   now: number;
   locationLabel?: string;
   sensors: SensorHealth[];
   selectedKey: string | null;
+  selectedIncidentId: string | null;
   onSelect: (key: string) => void;
+  onSelectIncident: (inc: LiveIncident) => void;
   onOpenControls: () => void;
 }
 
 export const AroundYourMacDeck: React.FC<AroundYourMacDeckProps> = ({
   sightings,
+  incidents,
   now,
   locationLabel,
   sensors,
   selectedKey,
+  selectedIncidentId,
   onSelect,
+  onSelectIncident,
   onOpenControls,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
@@ -197,6 +203,52 @@ export const AroundYourMacDeck: React.FC<AroundYourMacDeckProps> = ({
             </div>
             <div className="space-y-1.5">
               {buckets.worth.map((s) => renderCard(s, 'amber'))}
+            </div>
+          </div>
+        )}
+
+        {incidents.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-rose-400">
+              Local Incidents & Closures ({incidents.length})
+            </div>
+            <div className="space-y-1.5">
+              {incidents.slice(0, 6).map((inc) => {
+                const isSel = inc.id === selectedIncidentId;
+                const badge =
+                  inc.category === 'fire_ems'
+                    ? '911 Fire/EMS'
+                    : inc.category === 'traffic'
+                      ? 'Road/Traffic'
+                      : inc.category === 'wildfire'
+                        ? 'Fire'
+                        : inc.category === 'quake'
+                          ? 'Quake'
+                          : 'Alert';
+                return (
+                  <button
+                    key={inc.id}
+                    onClick={() => onSelectIncident(inc)}
+                    className={`w-full text-left p-2.5 rounded-xl border transition ${
+                      isSel
+                        ? 'bg-rose-500/15 border-rose-400/60 shadow-lg'
+                        : 'bg-rose-500/6 border-rose-500/25 hover:border-rose-400/50'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-semibold text-zinc-100 leading-snug">
+                        {inc.title}
+                      </span>
+                      <span className="text-[10px] shrink-0 font-medium text-rose-300">
+                        {inc.distanceKm !== undefined ? `${inc.distanceKm} km` : badge}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                      {badge} · {inc.address ?? inc.source}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

@@ -1,6 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { HelpCircle, Settings, Sparkles } from 'lucide-react';
-import type { FixedSensorFeature, LiveStateSnapshot } from '@sit-rep/shared';
+import type {
+  FixedSensorFeature,
+  IncidentFeedStatus,
+  LiveIncident,
+  LiveStateSnapshot,
+} from '@sit-rep/shared';
 import { api, type LlmResponse } from './api.ts';
 import { bucketOf } from './humanize.ts';
 import { LocalMapCanvas } from './components/LocalMapCanvas.tsx';
@@ -18,10 +23,26 @@ export const App: React.FC = () => {
   const [view, setView] = useState<ViewMode>('map');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [selectedCamera, setSelectedCamera] = useState<FixedSensorFeature | null>(null);
+  const [selectedIncident, setSelectedIncident] = useState<LiveIncident | null>(null);
+  const [incidents, setIncidents] = useState<LiveIncident[]>([]);
+  const [incidentFeeds, setIncidentFeeds] = useState<IncidentFeedStatus[]>([]);
+  const [showIncidents, setShowIncidents] = useState(true);
+  const [focusCoords, setFocusCoords] = useState<{ lat: number; lon: number; seq: number } | null>(
+    null,
+  );
   const [analystOutput, setAnalystOutput] = useState<LlmResponse | null>(null);
   const [analystLoading, setAnalystLoading] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+
+  const viewportRef = useRef<{
+    lat: number;
+    lon: number;
+    minLat: number;
+    minLon: number;
+    maxLat: number;
+    maxLon: number;
+  } | null>(null);
 
   const refreshState = useCallback(async () => {
     try {
@@ -31,6 +52,27 @@ export const App: React.FC = () => {
       // WS will reconnect
     }
   }, []);
+
+  const refreshIncidents = useCallback(async (force = false) => {
+    const vp = viewportRef.current;
+    const lat = vp?.lat ?? snapshot?.operatorLocation?.lat ?? 37.7749;
+    const lon = vp?.lon ?? snapshot?.operatorLocation?.lon ?? -122.4194;
+    try {
+      const res = await api.getIncidents({
+        lat,
+        lon,
+        minLat: vp?.minLat,
+        minLon: vp?.minLon,
+        maxLat: vp?.maxLat,
+        maxLon: vp?.maxLon,
+        force,
+      });
+      setIncidents(res.incidents);
+      setIncidentFeeds(res.feeds);
+    } catch {
+      // Non-fatal if offline
+    }
+  }, [snapshot?.operatorLocation?.lat, snapshot?.operatorLocation?.lon]);
 
   useEffect(() => {
     void refreshState();
@@ -65,16 +107,58 @@ export const App: React.FC = () => {
     };
   }, [refreshState]);
 
+  // Periodic live incidents refresh (every 90s)
+  useEffect(() => {
+    if (!snapshot) return;
+    void refreshIncidents(false);
+    const id = window.setInterval(() => void refreshIncidents(false), 90_000);
+    return () => window.clearInterval(id);
+  }, [Boolean(snapshot), refreshIncidents]);
+
+  const handleViewportChange = useCallback(
+    (vp: {
+      lat: number;
+      lon: number;
+      minLat: number;
+      minLon: number;
+      maxLat: number;
+      maxLon: number;
+    }) => {
+      const prev = viewportRef.current;
+      viewportRef.current = vp;
+      if (
+        !prev ||
+        Math.abs(prev.lat - vp.lat) > 0.08 ||
+        Math.abs(prev.lon - vp.lon) > 0.08
+      ) {
+        void refreshIncidents(false);
+      }
+    },
+    [refreshIncidents],
+  );
+
   const handleSelectDevice = (key: string) => {
     setSelectedCamera(null);
+    setSelectedIncident(null);
     setSelectedKey(key);
     setAnalystOutput(null);
   };
 
   const handleSelectCamera = (cam: FixedSensorFeature) => {
     setSelectedKey(null);
+    setSelectedIncident(null);
     setAnalystOutput(null);
     setSelectedCamera(cam);
+  };
+
+  const handleSelectIncident = (inc: LiveIncident, shouldFly = false) => {
+    setSelectedKey(null);
+    setSelectedCamera(null);
+    setAnalystOutput(null);
+    setSelectedIncident(inc);
+    if (shouldFly) {
+      setFocusCoords((prev) => ({ lat: inc.lat, lon: inc.lon, seq: (prev?.seq ?? 0) + 1 }));
+    }
   };
 
   const handleAskDeviceAi = async (key: string) => {
@@ -89,6 +173,7 @@ export const App: React.FC = () => {
 
   const handleQuickSitrep = async () => {
     setSelectedCamera(null);
+    setSelectedIncident(null);
     setSelectedKey(null);
     setView('map');
     setAnalystLoading(true);
@@ -139,11 +224,11 @@ export const App: React.FC = () => {
               {worthCount > 0 ? `${worthCount} Worth a Look` : 'All Quiet'}
             </span>
           </button>
-          {snapshot.connectedWifi?.ssid && (
+          {incidents.length > 0 && (
             <>
               <span className="text-white/15 hidden sm:inline">|</span>
-              <span className="text-zinc-400 hidden sm:inline">
-                Wi-Fi: {snapshot.connectedWifi.ssid}
+              <span className="text-rose-300 hidden sm:inline">
+                {incidents.length} Live Incidents
               </span>
             </>
           )}
@@ -191,7 +276,7 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => setControlsOpen(true)}
-            title="Controls, Mac Sensors & Rules"
+            title="Controls, Mac Sensors, Incidents & Rules"
             className="p-2 rounded-full backdrop-blur-xl bg-zinc-950/82 border border-white/10 text-zinc-300 hover:text-zinc-100 shadow-2xl transition"
           >
             <Settings className="w-4 h-4" />
@@ -204,28 +289,43 @@ export const App: React.FC = () => {
         <div className="relative w-full h-full">
           <LocalMapCanvas
             snapshot={snapshot}
+            incidents={incidents}
+            showIncidents={showIncidents}
+            onToggleIncidents={() => setShowIncidents((v) => !v)}
             selectedKey={selectedKey}
+            selectedIncidentId={selectedIncident?.id ?? null}
+            focusCoords={focusCoords}
             onSelectDevice={handleSelectDevice}
             onSelectCamera={handleSelectCamera}
-            onLocationUpdated={refreshState}
+            onSelectIncident={(inc) => handleSelectIncident(inc, false)}
+            onLocationUpdated={() => {
+              void refreshState();
+              void refreshIncidents(true);
+            }}
+            onViewportCenterChange={handleViewportChange}
           />
           <AroundYourMacDeck
             sightings={snapshot.sightings}
+            incidents={incidents}
             now={snapshot.now}
             locationLabel={snapshot.operatorLocation?.label}
             sensors={snapshot.sensors}
             selectedKey={selectedKey}
+            selectedIncidentId={selectedIncident?.id ?? null}
             onSelect={handleSelectDevice}
+            onSelectIncident={(inc) => handleSelectIncident(inc, true)}
             onOpenControls={() => setControlsOpen(true)}
           />
           <ContextDetailCard
             sighting={selectedSighting}
             selectedCamera={selectedCamera}
+            selectedIncident={selectedIncident}
             analystOutput={analystOutput}
             analystLoading={analystLoading}
             onClose={() => {
               setSelectedKey(null);
               setSelectedCamera(null);
+              setSelectedIncident(null);
               setAnalystOutput(null);
             }}
             onAskAi={handleAskDeviceAi}
@@ -259,6 +359,8 @@ export const App: React.FC = () => {
       <ControlsDrawer
         open={controlsOpen}
         snapshot={snapshot}
+        incidentFeeds={incidentFeeds}
+        onRefreshIncidents={() => void refreshIncidents(true)}
         onClose={() => setControlsOpen(false)}
         onRefresh={refreshState}
       />

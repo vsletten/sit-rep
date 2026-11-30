@@ -27,6 +27,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cotEnabled: false,
   cotHost: '239.2.3.1',
   cotPort: 6969,
+  incidentsEnabled: true,
+  tomtomApiKey: '',
+  customIncidentFeedUrl: '',
 };
 
 export interface DeviceAnnotation {

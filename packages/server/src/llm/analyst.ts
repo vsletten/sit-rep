@@ -8,6 +8,7 @@ import {
 } from '@sit-rep/shared';
 import { computeSitDiff, type SqliteStore } from '../storage/sqliteStore.ts';
 import type { SitRepEngine } from '../engine/liveEngine.ts';
+import type { IncidentsService } from '../incidents/incidentsService.ts';
 
 const SYSTEM_ANALYST_GUARDRAILS = `You are SIT-REP's passive RF & local-network situational awareness analyst running on macOS.
 Strict evidentiary rules (adapted from Fieldwatch):
@@ -91,10 +92,12 @@ export interface OllamaModelInfo {
 export class AnalystService {
   private engine: SitRepEngine;
   private store: SqliteStore;
+  private incidents?: IncidentsService;
 
-  constructor(engine: SitRepEngine, store: SqliteStore) {
+  constructor(engine: SitRepEngine, store: SqliteStore, incidents?: IncidentsService) {
     this.engine = engine;
     this.store = store;
+    this.incidents = incidents;
   }
 
   async listOllamaModels(): Promise<{
@@ -210,6 +213,8 @@ export class AnalystService {
     const randBle = ble.filter((s) => s.randomized).length;
     const attention = sightings.filter((s) => s.extraAttention && !s.mine);
 
+    const nearbyIncidents = this.incidents?.getLatestIncidents().slice(0, 8) ?? [];
+
     const raw = [
       `## Executive SITREP Request — ${label}`,
       `- Totals: ${sightings.length} sightings (Wi-Fi ${wifi.length}, BLE ${ble.length} [${randBle} RAND], LAN ${lan.length}, 802.11 Probes ${probes.length})`,
@@ -218,6 +223,14 @@ export class AnalystService {
       `- Connected Wi-Fi: ${snap.connectedWifi?.ssid ?? 'None'} (${snap.connectedWifi?.bssid ?? 'N/A'})`,
       `- Operator Position: ${snap.operatorLocation ? `${snap.operatorLocation.lat}, ${snap.operatorLocation.lon} (${snap.operatorLocation.label ?? ''})` : 'Not set'}`,
       `- Channel SNR Summary: ${snap.channels.map((c) => `${c.band} Ch${c.channel}: ${c.apCount} APs, noise ${c.avgNoise ?? '?'} dBm, best SNR ${c.bestSnr ?? '?'} dB`).join(' | ') || 'None'}`,
+      ``,
+      `### Nearby Live Public Incidents & Road Closures (${nearbyIncidents.length})`,
+      ...(nearbyIncidents.length === 0
+        ? ['- None reported in current feed window.']
+        : nearbyIncidents.map(
+            (inc) =>
+              `- [${inc.category.toUpperCase()} · ${inc.severity}] ${inc.title} (${inc.distanceKm ?? '?'} km · ${inc.source}): ${inc.summary}`,
+          )),
       ``,
       `### Unacknowledged Anomaly Alerts (${snap.alerts.filter((a) => !a.acknowledged).length})`,
       ...(snap.alerts

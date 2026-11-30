@@ -1,14 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   ChevronDown,
   ChevronRight,
   Crosshair,
+  ExternalLink,
   ShieldCheck,
   Sparkles,
   X,
 } from 'lucide-react';
-import type { FixedSensorFeature, Sighting } from '@sit-rep/shared';
+import type { FixedSensorFeature, LiveIncident, Sighting } from '@sit-rep/shared';
 import {
   getCloseness,
   humanTitle,
@@ -20,6 +22,7 @@ import { api, type LlmResponse } from '../api.ts';
 interface ContextDetailCardProps {
   sighting: Sighting | null;
   selectedCamera: FixedSensorFeature | null;
+  selectedIncident: LiveIncident | null;
   analystOutput: LlmResponse | null;
   analystLoading: boolean;
   onClose: () => void;
@@ -31,6 +34,7 @@ interface ContextDetailCardProps {
 export const ContextDetailCard: React.FC<ContextDetailCardProps> = ({
   sighting,
   selectedCamera,
+  selectedIncident,
   analystOutput,
   analystLoading,
   onClose,
@@ -46,9 +50,9 @@ export const ContextDetailCard: React.FC<ContextDetailCardProps> = ({
     setShowTech(false);
     setAlias(sighting?.customName ?? '');
     setNotes(sighting?.observerNote ?? '');
-  }, [sighting?.key, selectedCamera?.id]);
+  }, [sighting?.key, selectedCamera?.id, selectedIncident?.id]);
 
-  if (!sighting && !selectedCamera && !analystOutput && !analystLoading) {
+  if (!sighting && !selectedCamera && !selectedIncident && !analystOutput && !analystLoading) {
     return null;
   }
 
@@ -72,7 +76,35 @@ export const ContextDetailCard: React.FC<ContextDetailCardProps> = ({
     <aside className="absolute top-16 right-4 bottom-16 z-20 w-96 max-w-[calc(100vw-2rem)] rounded-2xl backdrop-blur-xl bg-zinc-950/88 border border-white/10 shadow-2xl flex flex-col overflow-hidden text-xs">
       {/* Header */}
       <div className="px-4 py-3 border-b border-white/10 flex items-start justify-between gap-3">
-        {selectedCamera ? (
+        {selectedIncident ? (
+          <div>
+            <div
+              className={`text-[11px] font-medium flex items-center gap-1.5 ${
+                selectedIncident.severity === 'severe'
+                  ? 'text-red-400'
+                  : selectedIncident.category === 'traffic'
+                    ? 'text-amber-300'
+                    : 'text-sky-300'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              {selectedIncident.category === 'fire_ems'
+                ? 'Live First Responder Dispatch'
+                : selectedIncident.category === 'traffic'
+                  ? 'Road Closure / Traffic Incident'
+                  : selectedIncident.category === 'wildfire'
+                    ? 'Active Fire Incident'
+                    : selectedIncident.category === 'quake'
+                      ? 'Seismic Activity'
+                      : selectedIncident.category === 'weather'
+                        ? 'NWS Active Hazard Alert'
+                        : 'Local Incident Report'}
+            </div>
+            <h3 className="text-base font-bold text-zinc-100 mt-0.5 leading-snug">
+              {selectedIncident.title}
+            </h3>
+          </div>
+        ) : selectedCamera ? (
           <div>
             <div className="text-[11px] font-medium flex items-center gap-1.5" style={{
               color:
@@ -156,6 +188,39 @@ export const ContextDetailCard: React.FC<ContextDetailCardProps> = ({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {selectedIncident && (
+          <div className="space-y-3">
+            <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 space-y-1">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-zinc-400">
+                Incident Summary
+              </div>
+              <p className="text-zinc-200 leading-relaxed">{selectedIncident.summary}</p>
+            </div>
+            <div className="p-3 rounded-xl bg-black/30 border border-white/10 font-mono text-[11px] space-y-1 text-zinc-300">
+              <div>Source: {selectedIncident.source}</div>
+              <div>Severity: {selectedIncident.severity.toUpperCase()}</div>
+              {selectedIncident.address && <div>Location: {selectedIncident.address}</div>}
+              {selectedIncident.distanceKm !== undefined && (
+                <div>Distance from view center: {selectedIncident.distanceKm} km</div>
+              )}
+              <div>Reported: {new Date(selectedIncident.reportedAt).toLocaleString()}</div>
+              <div className="text-zinc-500">
+                Coords: {selectedIncident.lat.toFixed(5)}, {selectedIncident.lon.toFixed(5)}
+              </div>
+            </div>
+            {selectedIncident.url && (
+              <a
+                href={selectedIncident.url}
+                target="_blank"
+                rel="noreferrer"
+                className="w-full py-2 px-3 rounded-xl bg-white/[0.04] border border-white/15 hover:border-white/30 text-zinc-200 font-medium flex items-center justify-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5" /> Open Official Feed Record
+              </a>
+            )}
+          </div>
+        )}
+
         {selectedCamera && (
           <div className="space-y-3">
             <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 space-y-1">

@@ -6,6 +6,7 @@ import type {
   FixedSensorFeature,
   FixedSensorKind,
   FixedSensorStats,
+  LiveIncident,
   LiveStateSnapshot,
 } from '@sit-rep/shared';
 import { api } from '../api.ts';
@@ -14,10 +15,24 @@ type BasemapId = 'dark' | 'streets' | 'satellite';
 
 interface LocalMapCanvasProps {
   snapshot: LiveStateSnapshot;
+  incidents: LiveIncident[];
+  showIncidents: boolean;
+  onToggleIncidents: () => void;
   selectedKey: string | null;
+  selectedIncidentId: string | null;
+  focusCoords: { lat: number; lon: number; seq: number } | null;
   onSelectDevice: (key: string) => void;
   onSelectCamera: (cam: FixedSensorFeature) => void;
+  onSelectIncident: (inc: LiveIncident) => void;
   onLocationUpdated: () => void;
+  onViewportCenterChange: (view: {
+    lat: number;
+    lon: number;
+    minLat: number;
+    minLon: number;
+    maxLat: number;
+    maxLon: number;
+  }) => void;
 }
 
 const SENSOR_META: Array<{
@@ -201,21 +216,72 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
       },
     });
   }
+
+  if (!map.getSource('incident-polygons')) {
+    map.addSource('incident-polygons', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'incident-polygons-fill',
+      type: 'fill',
+      source: 'incident-polygons',
+      paint: {
+        'fill-color': ['match', ['get', 'severity'], 'severe', '#ef4444', 'moderate', '#f59e0b', '#38bdf8'],
+        'fill-opacity': 0.14,
+      },
+    });
+    map.addLayer({
+      id: 'incident-polygons-line',
+      type: 'line',
+      source: 'incident-polygons',
+      paint: {
+        'line-color': ['match', ['get', 'severity'], 'severe', '#f87171', 'moderate', '#fbbf24', '#38bdf8'],
+        'line-width': 1.8,
+        'line-dasharray': [3, 2],
+      },
+    });
+  }
+
+  if (!map.getSource('incident-closures')) {
+    map.addSource('incident-closures', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'incident-closures-line',
+      type: 'line',
+      source: 'incident-closures',
+      paint: {
+        'line-color': '#facc15',
+        'line-width': 4,
+        'line-opacity': 0.9,
+      },
+    });
+  }
 }
 
 export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   snapshot,
+  incidents,
+  showIncidents,
+  onToggleIncidents,
   selectedKey,
+  selectedIncidentId,
+  focusCoords,
   onSelectDevice,
   onSelectCamera,
+  onSelectIncident,
   onLocationUpdated,
+  onViewportCenterChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const incidentMarkersRef = useRef<maplibregl.Marker[]>([]);
   const camerasByIdRef = useRef<Map<string, FixedSensorFeature>>(new Map());
   const snapshotRef = useRef<LiveStateSnapshot>(snapshot);
   snapshotRef.current = snapshot;
+  const incidentsRef = useRef<LiveIncident[]>(incidents);
+  incidentsRef.current = incidents;
+  const showIncidentsRef = useRef<boolean>(showIncidents);
+  showIncidentsRef.current = showIncidents;
+  const onViewportChangeRef = useRef(onViewportCenterChange);
+  onViewportChangeRef.current = onViewportCenterChange;
 
   const [sensorStats, setSensorStats] = useState<FixedSensorStats | null>(null);
   const [visibleCount, setVisibleCount] = useState(0);
@@ -398,17 +464,32 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       pitch: 24,
     });
 
+    const emitViewport = () => {
+      const c = map.getCenter();
+      const b = map.getBounds();
+      onViewportChangeRef.current({
+        lat: c.lat,
+        lon: c.lng,
+        minLat: b.getSouth(),
+        minLon: b.getWest(),
+        maxLat: b.getNorth(),
+        maxLon: b.getEast(),
+      });
+    };
+
     const onStyleReady = () => {
       styleReadyRef.current = true;
       ensureOverlayLayers(map);
       applyKindFilter(map, enabledKindsRef.current);
       syncDynamicGeoData(map, snapshotRef.current);
       void refreshCameras(map);
+      emitViewport();
     };
 
     map.on('style.load', onStyleReady);
     map.on('moveend', () => {
       void refreshCameras(map);
+      emitViewport();
     });
     map.on('click', 'fixed-cameras-dot', (e) => {
       const id = e.features?.[0]?.properties?.id;
@@ -430,6 +511,96 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       mapRef.current = null;
     };
   }, [refreshCameras, syncDynamicGeoData]);
+
+  // Fly smoothly to selected incident when clicked in the left deck
+  useEffect(() => {
+    if (!focusCoords || !mapRef.current) return;
+    mapRef.current.flyTo({
+      center: [focusCoords.lon, focusCoords.lat],
+      zoom: Math.max(mapRef.current.getZoom(), 14.8),
+      duration: 650,
+    });
+  }, [focusCoords?.seq]);
+
+  // Render live incident polygons, road closure segments, and clickable badges
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    for (const m of incidentMarkersRef.current) m.remove();
+    incidentMarkersRef.current = [];
+
+    const activeList = showIncidents ? incidents : [];
+
+    if (styleReadyRef.current) {
+      ensureOverlayLayers(map);
+      const polySrc = map.getSource('incident-polygons') as maplibregl.GeoJSONSource | undefined;
+      if (polySrc) {
+        polySrc.setData({
+          type: 'FeatureCollection',
+          features: activeList
+            .filter((i) => i.polygon && i.polygon.length > 0)
+            .map((i) => ({
+              type: 'Feature' as const,
+              geometry: { type: 'Polygon' as const, coordinates: i.polygon! },
+              properties: { id: i.id, severity: i.severity },
+            })),
+        });
+      }
+
+      const closureSrc = map.getSource('incident-closures') as maplibregl.GeoJSONSource | undefined;
+      if (closureSrc) {
+        closureSrc.setData({
+          type: 'FeatureCollection',
+          features: activeList
+            .filter((i) => i.endLat !== undefined && i.endLon !== undefined)
+            .map((i) => ({
+              type: 'Feature' as const,
+              geometry: {
+                type: 'LineString' as const,
+                coordinates: [
+                  [i.lon, i.lat],
+                  [i.endLon!, i.endLat!],
+                ],
+              },
+              properties: { id: i.id },
+            })),
+        });
+      }
+    }
+
+    for (const inc of activeList.slice(0, 80)) {
+      const isSelected = inc.id === selectedIncidentId;
+      const emoji =
+        inc.category === 'fire_ems'
+          ? '🚒'
+          : inc.category === 'traffic'
+            ? '🚧'
+            : inc.category === 'wildfire'
+              ? '🔥'
+              : inc.category === 'quake'
+                ? '⚡'
+                : inc.category === 'weather'
+                  ? '⚠️'
+                  : '📍';
+      const borderColor =
+        inc.category === 'fire_ems' || inc.category === 'wildfire'
+          ? 'border-red-400/80 text-red-200'
+          : inc.category === 'traffic'
+            ? 'border-yellow-400/80 text-yellow-200'
+            : 'border-sky-400/80 text-sky-200';
+      const btn = document.createElement('button');
+      btn.className = `px-1.5 py-0.5 rounded-lg bg-zinc-950/92 border shadow-xl text-[11px] font-medium cursor-pointer transition flex items-center gap-1 ${
+        isSelected ? 'border-white scale-110 ring-2 ring-rose-400/60' : borderColor
+      }`;
+      btn.textContent = `${emoji} ${inc.title.slice(0, 18)}`;
+      btn.title = `${inc.title} (${inc.source})`;
+      btn.onclick = () => onSelectIncident(inc);
+      incidentMarkersRef.current.push(
+        new maplibregl.Marker({ element: btn }).setLngLat([inc.lon, inc.lat]).addTo(map),
+      );
+    }
+  }, [incidents, showIncidents, selectedIncidentId, onSelectIncident]);
 
   // Immediately filter rendered MapLibre layers + refresh viewport query whenever toggles change
   useEffect(() => {
@@ -650,7 +821,19 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
             </button>
           );
         })}
-        <span className="text-zinc-500 font-mono pl-1 pr-1.5">{visibleCount} in view</span>
+        <button
+          onClick={onToggleIncidents}
+          title="Toggle live first-responder dispatches, road closures, and NWS/fire/quake hazards"
+          className={`px-2 py-1 rounded-full flex items-center gap-1.5 border transition ${
+            showIncidents
+              ? 'bg-yellow-500/15 border-yellow-400/40 text-yellow-200'
+              : 'border-transparent text-zinc-500 opacity-50 hover:opacity-80'
+          }`}
+        >
+          <span className="w-2.5 h-2.5 rounded-sm bg-yellow-400" />
+          <span>Incidents ({incidents.length})</span>
+        </button>
+        <span className="text-zinc-500 font-mono pl-1 pr-1.5">{visibleCount} cams</span>
       </div>
 
       {/* Bottom-Right Basemap + Local Scale Controls */}

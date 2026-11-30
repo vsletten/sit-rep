@@ -429,6 +429,51 @@ export interface AppSettings {
   cotEnabled: boolean;
   cotHost: string;
   cotPort: number;
+  incidentsEnabled: boolean;
+  tomtomApiKey: string;
+  customIncidentFeedUrl: string;
+}
+
+export type IncidentCategory =
+  | 'fire_ems'
+  | 'traffic'
+  | 'weather'
+  | 'wildfire'
+  | 'quake'
+  | 'custom';
+
+export type IncidentSeverity = 'info' | 'moderate' | 'severe';
+
+export interface LiveIncident {
+  id: string;
+  category: IncidentCategory;
+  severity: IncidentSeverity;
+  title: string;
+  summary: string;
+  source: string;
+  lat: number;
+  lon: number;
+  endLat?: number;
+  endLon?: number;
+  polygon?: number[][][];
+  address?: string;
+  reportedAt: number;
+  distanceKm?: number;
+  url?: string;
+}
+
+export interface IncidentFeedStatus {
+  id: string;
+  label: string;
+  active: boolean;
+  count: number;
+  error?: string;
+}
+
+export interface IncidentsResponse {
+  updatedAt: number;
+  feeds: IncidentFeedStatus[];
+  incidents: LiveIncident[];
 }
 
 export type FixedSensorKind = 'plate' | 'camera' | 'speed' | 'red' | 'gunshot';

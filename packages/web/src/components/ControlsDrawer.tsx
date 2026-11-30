@@ -17,6 +17,7 @@ import type {
   AppSettings,
   FixedSensorStats,
   Fleet,
+  IncidentFeedStatus,
   LiveStateSnapshot,
   TrustedNetworkProfile,
 } from '@sit-rep/shared';
@@ -25,6 +26,8 @@ import { api } from '../api.ts';
 interface ControlsDrawerProps {
   open: boolean;
   snapshot: LiveStateSnapshot;
+  incidentFeeds: IncidentFeedStatus[];
+  onRefreshIncidents: () => void;
   onClose: () => void;
   onRefresh: () => void;
 }
@@ -32,10 +35,12 @@ interface ControlsDrawerProps {
 export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
   open,
   snapshot,
+  incidentFeeds,
+  onRefreshIncidents,
   onClose,
   onRefresh,
 }) => {
-  const [tab, setTab] = useState<'sensors' | 'ai' | 'trusted' | 'library'>('sensors');
+  const [tab, setTab] = useState<'sensors' | 'incidents' | 'ai' | 'trusted' | 'library'>('sensors');
   const [trusted, setTrusted] = useState<TrustedNetworkProfile[]>([]);
   const [fleets, setFleets] = useState<Fleet[]>([]);
   const [newSsid, setNewSsid] = useState(snapshot.connectedWifi?.ssid ?? '');
@@ -100,12 +105,13 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
           </button>
         </div>
 
-        <div className="px-4 py-2 border-b border-white/10 flex gap-1">
+        <div className="px-4 py-2 border-b border-white/10 flex gap-1 overflow-x-auto">
           {(
             [
               ['sensors', 'Sensors'],
-              ['ai', 'AI Model'],
-              ['trusted', 'Trusted Wi-Fi'],
+              ['incidents', 'Incidents'],
+              ['ai', 'AI'],
+              ['trusted', 'Wi-Fi'],
               ['library', `Rules (${fleets.length || 364})`],
             ] as const
           ).map(([id, label]) => (
@@ -236,6 +242,106 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
                 ))}
               </div>
             </>
+          )}
+
+          {tab === 'incidents' && (
+            <div className="space-y-4">
+              <div className="p-3.5 rounded-xl bg-zinc-900/70 border border-white/10 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-zinc-100">Live Public Incident Feeds</div>
+                  <div className="text-[11px] text-zinc-400">
+                    NWS alerts, NIFC wildfires, USGS quakes, plus auto-detected regional 911 & DOT closures.
+                  </div>
+                </div>
+                <button
+                  onClick={async () => {
+                    await patchSettings({ incidentsEnabled: !snapshot.settings.incidentsEnabled });
+                    onRefreshIncidents();
+                  }}
+                  className={`px-3 py-1.5 rounded-lg font-medium border ${
+                    snapshot.settings.incidentsEnabled
+                      ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                      : 'bg-zinc-950 border-white/10 text-zinc-400'
+                  }`}
+                >
+                  {snapshot.settings.incidentsEnabled ? 'Enabled' : 'Paused'}
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-zinc-300">Active Regional & US Feeds</span>
+                  <button
+                    onClick={onRefreshIncidents}
+                    className="text-emerald-400 hover:underline text-[11px]"
+                  >
+                    Refresh Now
+                  </button>
+                </div>
+                {incidentFeeds.length === 0 ? (
+                  <div className="p-2.5 rounded-xl bg-zinc-900/50 border border-white/10 text-zinc-500">
+                    Pan or center the map to pull live feeds for that region.
+                  </div>
+                ) : (
+                  incidentFeeds.map((f) => (
+                    <div
+                      key={f.id}
+                      className="p-2.5 rounded-xl bg-zinc-900/60 border border-white/10 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-zinc-200">{f.label}</div>
+                        {f.error && <div className="text-[11px] text-amber-400 truncate">{f.error}</div>}
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono shrink-0 ${
+                          f.active
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-amber-500/15 text-amber-300'
+                        }`}
+                      >
+                        {f.active ? `${f.count} live` : 'offline'}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-white/10">
+                <label className="block font-semibold text-zinc-200">
+                  TomTom Traffic API Key (Optional Free Tier)
+                </label>
+                <p className="text-[11px] text-zinc-400 leading-relaxed">
+                  Unlocks real-time street-by-street crashes, road closures, and construction
+                  anywhere in the US (2,500 free req/day at developer.tomtom.com).
+                </p>
+                <input
+                  type="password"
+                  value={snapshot.settings.tomtomApiKey}
+                  onChange={(e) => patchSettings({ tomtomApiKey: e.target.value })}
+                  onBlur={onRefreshIncidents}
+                  placeholder="Paste free TomTom key (or set TOMTOM_API_KEY env)…"
+                  className="w-full px-3 py-1.5 rounded-xl bg-zinc-900 border border-white/10 text-zinc-100 font-mono"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className="block font-semibold text-zinc-200">
+                  Custom Local 911 / 511 GeoJSON URL (Optional)
+                </label>
+                <p className="text-[11px] text-zinc-400 leading-relaxed">
+                  Paste any county ArcGIS FeatureServer (<code>?f=geojson</code>) or Socrata{' '}
+                  <code>.geojson</code> dispatch/closure endpoint.
+                </p>
+                <input
+                  type="url"
+                  value={snapshot.settings.customIncidentFeedUrl}
+                  onChange={(e) => patchSettings({ customIncidentFeedUrl: e.target.value })}
+                  onBlur={onRefreshIncidents}
+                  placeholder="https://…/incidents.geojson"
+                  className="w-full px-3 py-1.5 rounded-xl bg-zinc-900 border border-white/10 text-zinc-100 font-mono text-[11px]"
+                />
+              </div>
+            </div>
           )}
 
           {tab === 'ai' && (

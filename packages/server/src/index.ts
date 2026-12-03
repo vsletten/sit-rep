@@ -9,6 +9,12 @@ import { SqliteStore, computeSitDiff } from './storage/sqliteStore.ts';
 import { SitRepEngine } from './engine/liveEngine.ts';
 import { AnalystService, parseHeuristicFilter } from './llm/analyst.ts';
 import { IncidentsService } from './incidents/incidentsService.ts';
+import {
+  TrafficCamerasService,
+  isAllowedCameraMediaUrl,
+} from './cameras/trafficCamerasService.ts';
+import { AirspaceService } from './airspace/airspaceService.ts';
+import { auditCleanRoutes, computePointExposure } from './lookup/exposureService.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
@@ -63,6 +69,8 @@ export async function createSitRepServer(opts: {
     enableSimulation: opts.enableSimulation,
   });
   const incidentsService = new IncidentsService();
+  const trafficCamerasService = new TrafficCamerasService();
+  const airspaceService = new AirspaceService(ASSETS_DIR);
   const analyst = new AnalystService(engine, store, incidentsService);
 
   const server = http.createServer(async (req, res) => {
@@ -177,6 +185,141 @@ export async function createSitRepServer(opts: {
 
       if (req.method === 'GET' && p === '/api/sensors/stats') {
         sendJson(res, 200, engine.sensorsGeo.getStats());
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/cameras/live') {
+        const snap = engine.getSnapshot();
+        const lat = Number(url.searchParams.get('lat') ?? snap.operatorLocation?.lat ?? 37.7749);
+        const lon = Number(url.searchParams.get('lon') ?? snap.operatorLocation?.lon ?? -122.4194);
+        const minLat = url.searchParams.has('minLat') ? Number(url.searchParams.get('minLat')) : undefined;
+        const minLon = url.searchParams.has('minLon') ? Number(url.searchParams.get('minLon')) : undefined;
+        const maxLat = url.searchParams.has('maxLat') ? Number(url.searchParams.get('maxLat')) : undefined;
+        const maxLon = url.searchParams.has('maxLon') ? Number(url.searchParams.get('maxLon')) : undefined;
+        const force = url.searchParams.get('force') === '1';
+        const data = await trafficCamerasService.fetchForArea({
+          lat,
+          lon,
+          minLat,
+          minLon,
+          maxLat,
+          maxLon,
+          force,
+        });
+        sendJson(res, 200, data);
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/cameras/nearest') {
+        const lat = Number(url.searchParams.get('lat'));
+        const lon = Number(url.searchParams.get('lon'));
+        const maxKm = Number(url.searchParams.get('maxKm') ?? 3.5);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+          sendJson(res, 400, { error: 'Valid lat and lon required' });
+          return;
+        }
+        if (trafficCamerasService.getCachedCameras().length === 0) {
+          await trafficCamerasService.fetchForArea({ lat, lon });
+        }
+        sendJson(res, 200, { camera: trafficCamerasService.findNearest(lat, lon, maxKm) });
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/cameras/image') {
+        const target = url.searchParams.get('url') ?? '';
+        if (!isAllowedCameraMediaUrl(target)) {
+          sendJson(res, 403, { error: 'Camera media host not in public DOT allowlist' });
+          return;
+        }
+        try {
+          const upstream = await fetch(target, {
+            headers: { 'User-Agent': 'sit-rep/0.1 (local-macos-situational-awareness)' },
+            signal: AbortSignal.timeout(8_000),
+          });
+          if (!upstream.ok) {
+            sendJson(res, 502, { error: `Camera image HTTP ${upstream.status}` });
+            return;
+          }
+          const ct = upstream.headers.get('content-type') || 'image/jpeg';
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          res.writeHead(200, {
+            'Content-Type': ct,
+            'Cache-Control': 'no-store, max-age=0',
+            'Access-Control-Allow-Origin': '*',
+          });
+          res.end(buf);
+        } catch (err) {
+          sendJson(res, 502, {
+            error: err instanceof Error ? err.message : 'Camera image fetch failed',
+          });
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/airspace') {
+        const snap = engine.getSnapshot();
+        const lat = Number(url.searchParams.get('lat') ?? snap.operatorLocation?.lat ?? 37.7749);
+        const lon = Number(url.searchParams.get('lon') ?? snap.operatorLocation?.lon ?? -122.4194);
+        const radiusNm = Number(url.searchParams.get('radiusNm') ?? 20);
+        const includeHighAltitude = url.searchParams.get('all') === '1';
+        const force = url.searchParams.get('force') === '1';
+        const data = await airspaceService.fetchForArea({
+          lat,
+          lon,
+          radiusNm,
+          includeHighAltitude,
+          force,
+        });
+        sendJson(res, 200, data);
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/exposure/point') {
+        const snap = engine.getSnapshot();
+        const lat = Number(url.searchParams.get('lat') ?? snap.operatorLocation?.lat ?? 37.7749);
+        const lon = Number(url.searchParams.get('lon') ?? snap.operatorLocation?.lon ?? -122.4194);
+        sendJson(res, 200, computePointExposure(engine.sensorsGeo, lat, lon));
+        return;
+      }
+
+      if (req.method === 'POST' && p === '/api/exposure/route') {
+        const body = await readJsonBody(req);
+        const snap = engine.getSnapshot();
+        const originLat = Number(body.originLat ?? snap.operatorLocation?.lat);
+        const originLon = Number(body.originLon ?? snap.operatorLocation?.lon);
+        const destLat = Number(body.destLat);
+        const destLon = Number(body.destLon);
+        if (
+          !Number.isFinite(originLat) ||
+          !Number.isFinite(originLon) ||
+          !Number.isFinite(destLat) ||
+          !Number.isFinite(destLon)
+        ) {
+          sendJson(res, 400, { error: 'Valid origin and destination coordinates required' });
+          return;
+        }
+        const audit = await auditCleanRoutes(engine.sensorsGeo, {
+          originLat,
+          originLon,
+          originLabel:
+            typeof body.originLabel === 'string'
+              ? body.originLabel
+              : snap.operatorLocation?.label,
+          destLat,
+          destLon,
+          destLabel:
+            typeof body.destLabel === 'string'
+              ? body.destLabel
+              : `${destLat.toFixed(4)}, ${destLon.toFixed(4)}`,
+          profile: body.profile === 'foot' ? 'foot' : 'driving',
+        });
+        sendJson(res, 200, audit);
+        return;
+      }
+
+      if (req.method === 'POST' && p === '/api/network/probe') {
+        const status = await engine.probeNetworkIntegrity();
+        sendJson(res, 200, status);
         return;
       }
 

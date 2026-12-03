@@ -342,7 +342,10 @@ export type AlertKind =
   | 'drone_perimeter'
   | 'drone_swarm'
   | 'extra_attention'
-  | 'lan_newcomer';
+  | 'lan_newcomer'
+  | 'co_traveler'
+  | 'karma_ap'
+  | 'network_integrity';
 
 export interface AlertNotice {
   id: string;
@@ -441,9 +444,16 @@ export type IncidentCategory =
   | 'wildfire'
   | 'quake'
   | 'power'
+  | 'tfr'
   | 'custom';
 
 export type IncidentSeverity = 'info' | 'moderate' | 'severe';
+
+export interface ScannerLink {
+  label: string;
+  url: string;
+  provider: 'openmhz' | 'broadcastify';
+}
 
 export interface LiveIncident {
   id: string;
@@ -462,6 +472,26 @@ export interface LiveIncident {
   reportedAt: number;
   distanceKm?: number;
   url?: string;
+  scannerLinks?: ScannerLink[];
+}
+
+export interface EnvironmentStatus {
+  updatedAt: number;
+  aqi?: {
+    value: number;
+    category: string;
+    pm25?: number;
+    station?: string;
+    source: string;
+    distanceKm?: number;
+  };
+  radiation?: {
+    cpm: number;
+    status: 'normal' | 'elevated';
+    station: string;
+    distanceKm?: number;
+    source: string;
+  };
 }
 
 export interface IncidentFeedStatus {
@@ -476,6 +506,131 @@ export interface IncidentsResponse {
   updatedAt: number;
   feeds: IncidentFeedStatus[];
   incidents: LiveIncident[];
+  environment?: EnvironmentStatus;
+}
+
+export interface LiveTrafficCamera {
+  id: string;
+  name: string;
+  source: string;
+  lat: number;
+  lon: number;
+  direction?: string;
+  road?: string;
+  imageUrl: string;
+  streamUrl?: string;
+  distanceKm?: number;
+  updatedAt?: number;
+}
+
+export interface TrafficCamerasResponse {
+  updatedAt: number;
+  feeds: IncidentFeedStatus[];
+  cameras: LiveTrafficCamera[];
+}
+
+export interface OverheadAircraft {
+  hex: string;
+  callsign: string;
+  registration?: string;
+  aircraftType?: string;
+  category?: string;
+  operator?: string;
+  flagTags: string[];
+  isInteresting: boolean;
+  isCircling: boolean;
+  cumulativeTurnDeg: number;
+  lat: number;
+  lon: number;
+  altFt: number | null;
+  groundSpeedKt: number | null;
+  trackDeg: number | null;
+  verticalRateFpm: number | null;
+  squawk?: string;
+  distanceKm: number;
+  trail: Array<{ at: number; lat: number; lon: number; altFt?: number | null }>;
+  lastSeen: number;
+}
+
+export interface AirspaceResponse {
+  updatedAt: number;
+  source: string;
+  aircraft: OverheadAircraft[];
+  circlingCount: number;
+  flaggedCount: number;
+  error?: string;
+}
+
+export interface CoTravelerPlace {
+  placeKey: string;
+  label?: string;
+  lat: number;
+  lon: number;
+  seenAt: number;
+}
+
+export interface CoTravelerFinding {
+  deviceKey: string;
+  title: string;
+  kind: RadioKind;
+  distinctPlaces: number;
+  maxSpreadMeters: number;
+  places: CoTravelerPlace[];
+  lastSeen: number;
+  rssi: number | null;
+}
+
+export interface SensorBreakdownCounts {
+  total: number;
+  plate: number;
+  camera: number;
+  speed: number;
+  red: number;
+  gunshot: number;
+}
+
+export interface PointExposureSummary {
+  lat: number;
+  lon: number;
+  inSightlineCount: number;
+  inSightlineSensors: FixedSensorFeature[];
+  within500m: SensorBreakdownCounts;
+  within1km: SensorBreakdownCounts;
+}
+
+export interface RouteExposureOption {
+  id: string;
+  label: string;
+  distanceKm: number;
+  durationMin: number;
+  geometry: Array<[number, number]>;
+  exposureScore: number;
+  counts: SensorBreakdownCounts;
+  hits: FixedSensorFeature[];
+  isCleanest: boolean;
+}
+
+export interface RouteAuditResponse {
+  origin: { lat: number; lon: number; label?: string };
+  destination: { lat: number; lon: number; label: string };
+  routes: RouteExposureOption[];
+}
+
+export interface NetworkIntegrityStatus {
+  checkedAt: number | null;
+  status: 'ok' | 'warn' | 'alert' | 'unknown';
+  dnsServers: string[];
+  dnsHijackSuspected: boolean;
+  captivePortalSuspected: boolean;
+  publicIp?: string | null;
+  publicOrg?: string | null;
+  publicCity?: string | null;
+  publicCountry?: string | null;
+  egressChanged: boolean;
+  egressChangeDetail?: string | null;
+  vpnInterfaceActive: boolean;
+  karmaAlertsCount: number;
+  issues: string[];
 }
 
 export type FixedSensorKind = 'plate' | 'camera' | 'speed' | 'red' | 'gunshot';
@@ -523,5 +678,7 @@ export interface LiveStateSnapshot {
   sensors: SensorHealth[];
   channels: ChannelBucket[];
   quarantinedFloodCount: number;
+  coTravelers?: CoTravelerFinding[];
+  networkIntegrity?: NetworkIntegrityStatus;
   settings: AppSettings;
 }

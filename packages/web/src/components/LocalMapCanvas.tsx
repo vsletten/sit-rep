@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import maplibregl, { type StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { Compass, Download, LocateFixed, MapPin, Search } from 'lucide-react';
+import { Compass, Download, LocateFixed, MapPin, Navigation, Search, X } from 'lucide-react';
 import type {
   FixedSensorFeature,
   FixedSensorKind,
   FixedSensorStats,
   LiveIncident,
   LiveStateSnapshot,
+  LiveTrafficCamera,
+  OverheadAircraft,
+  RouteAuditResponse,
 } from '@sit-rep/shared';
 import { api } from '../api.ts';
 
@@ -16,14 +19,24 @@ type BasemapId = 'dark' | 'streets' | 'satellite';
 interface LocalMapCanvasProps {
   snapshot: LiveStateSnapshot;
   incidents: LiveIncident[];
+  liveCameras: LiveTrafficCamera[];
+  aircraft: OverheadAircraft[];
   showIncidents: boolean;
+  showLiveCams: boolean;
+  showAirspace: boolean;
   onToggleIncidents: () => void;
+  onToggleLiveCams: () => void;
+  onToggleAirspace: () => void;
   selectedKey: string | null;
   selectedIncidentId: string | null;
+  selectedLiveCamId: string | null;
+  selectedAircraftHex: string | null;
   focusCoords: { lat: number; lon: number; seq: number } | null;
   onSelectDevice: (key: string) => void;
   onSelectCamera: (cam: FixedSensorFeature) => void;
+  onSelectLiveCam: (cam: LiveTrafficCamera) => void;
   onSelectIncident: (inc: LiveIncident) => void;
+  onSelectAircraft: (ac: OverheadAircraft) => void;
   onLocationUpdated: () => void;
   onViewportCenterChange: (view: {
     lat: number;
@@ -117,7 +130,7 @@ function applyKindFilter(map: maplibregl.Map, kinds: FixedSensorKind[]): void {
   }
 }
 
-function makeIncidentBadgeCanvas(bg: string, glyph: 'cross' | 'road' | 'flame' | 'bolt' | 'quake' | 'warn' | 'pin'): ImageData | null {
+function makeIncidentBadgeCanvas(bg: string, glyph: 'cross' | 'road' | 'flame' | 'bolt' | 'quake' | 'warn' | 'tfr' | 'pin'): ImageData | null {
   const size = 56;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -201,6 +214,16 @@ function makeIncidentBadgeCanvas(bg: string, glyph: 'cross' | 'road' | 'flame' |
     ctx.beginPath();
     ctx.arc(cx, cy + 7, 2.5, 0, Math.PI * 2);
     ctx.fill();
+  } else if (glyph === 'tfr') {
+    // FAA TFR airspace prohibition ring + slash
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 9.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx - 6.5, cy - 6.5);
+    ctx.lineTo(cx + 6.5, cy + 6.5);
+    ctx.stroke();
   } else {
     // Generic incident pin dot
     ctx.beginPath();
@@ -211,19 +234,115 @@ function makeIncidentBadgeCanvas(bg: string, glyph: 'cross' | 'road' | 'flame' |
   return ctx.getImageData(0, 0, size, size);
 }
 
+function makeLiveCamBadgeCanvas(): ImageData | null {
+  const size = 52;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const cx = size / 2;
+  const cy = size / 2;
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, 20, 0, Math.PI * 2);
+  ctx.fillStyle = '#09090b';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, 17, 0, Math.PI * 2);
+  ctx.fillStyle = '#0891b2';
+  ctx.fill();
+
+  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = '#67e8f9';
+  ctx.stroke();
+
+  // Video camera silhouette
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(cx - 9, cy - 5.5, 12, 11);
+  ctx.beginPath();
+  ctx.moveTo(cx + 3, cy - 2);
+  ctx.lineTo(cx + 10, cy - 6);
+  ctx.lineTo(cx + 10, cy + 6);
+  ctx.lineTo(cx + 3, cy + 2);
+  ctx.closePath();
+  ctx.fill();
+
+  return ctx.getImageData(0, 0, size, size);
+}
+
+function makeAircraftCanvas(color: string): ImageData | null {
+  const size = 56;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const cx = size / 2;
+  const cy = size / 2;
+
+  // Pointing straight north (0 deg) so MapLibre icon-rotate aligns with heading
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.beginPath();
+  ctx.moveTo(0, -18);
+  ctx.lineTo(4, -5);
+  ctx.lineTo(18, 4);
+  ctx.lineTo(18, 8);
+  ctx.lineTo(4, 4);
+  ctx.lineTo(3, 13);
+  ctx.lineTo(9, 17);
+  ctx.lineTo(9, 20);
+  ctx.lineTo(0, 17);
+  ctx.lineTo(-9, 20);
+  ctx.lineTo(-9, 17);
+  ctx.lineTo(-3, 13);
+  ctx.lineTo(-4, 4);
+  ctx.lineTo(-18, 8);
+  ctx.lineTo(-18, 4);
+  ctx.lineTo(-4, -5);
+  ctx.closePath();
+
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = '#09090b';
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+
+  return ctx.getImageData(0, 0, size, size);
+}
+
 function ensureIncidentIcons(map: maplibregl.Map): void {
-  const defs: Array<[string, string, 'cross' | 'road' | 'flame' | 'bolt' | 'quake' | 'warn' | 'pin']> = [
+  const defs: Array<[string, string, 'cross' | 'road' | 'flame' | 'bolt' | 'quake' | 'warn' | 'tfr' | 'pin']> = [
     ['inc-fire_ems', '#ef4444', 'cross'],
     ['inc-traffic', '#f59e0b', 'road'],
     ['inc-wildfire', '#f97316', 'flame'],
     ['inc-power', '#a855f7', 'bolt'],
     ['inc-quake', '#06b6d4', 'quake'],
     ['inc-weather', '#38bdf8', 'warn'],
+    ['inc-tfr', '#e11d48', 'tfr'],
     ['inc-custom', '#10b981', 'pin'],
   ];
   for (const [name, color, glyph] of defs) {
     if (!map.hasImage(name)) {
       const img = makeIncidentBadgeCanvas(color, glyph);
+      if (img) map.addImage(name, img, { pixelRatio: 2 });
+    }
+  }
+  if (!map.hasImage('live-cam-pin')) {
+    const img = makeLiveCamBadgeCanvas();
+    if (img) map.addImage('live-cam-pin', img, { pixelRatio: 2 });
+  }
+  const acDefs: Array<[string, string]> = [
+    ['ac-normal', '#38bdf8'],
+    ['ac-flagged', '#fbbf24'],
+    ['ac-circling', '#f43f5e'],
+  ];
+  for (const [name, color] of acDefs) {
+    if (!map.hasImage(name)) {
+      const img = makeAircraftCanvas(color);
       if (img) map.addImage(name, img, { pixelRatio: 2 });
     }
   }
@@ -345,6 +464,8 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
     '#06b6d4',
     'weather',
     '#38bdf8',
+    'tfr',
+    '#e11d48',
     '#10b981',
   ];
 
@@ -445,19 +566,180 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
       },
     });
   }
+
+  // Clean Route Exposure Audit polylines & hit rings
+  if (!map.getSource('route-audit')) {
+    map.addSource('route-audit', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'route-audit-casing',
+      type: 'line',
+      source: 'route-audit',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#09090b',
+        'line-width': ['case', ['==', ['get', 'selected'], true], 9, 6],
+        'line-opacity': 0.85,
+      },
+    });
+    map.addLayer({
+      id: 'route-audit-line',
+      type: 'line',
+      source: 'route-audit',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': [
+          'case',
+          ['==', ['get', 'isCleanest'], true],
+          '#10b981',
+          '#f43f5e',
+        ],
+        'line-width': ['case', ['==', ['get', 'selected'], true], 5, 3],
+        'line-opacity': ['case', ['==', ['get', 'selected'], true], 0.95, 0.45],
+      },
+    });
+  }
+
+  if (!map.getSource('route-audit-hits')) {
+    map.addSource('route-audit-hits', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'route-audit-hits-ring',
+      type: 'circle',
+      source: 'route-audit-hits',
+      paint: {
+        'circle-radius': 11,
+        'circle-color': 'rgba(244, 63, 94, 0.22)',
+        'circle-stroke-width': 2,
+        'circle-stroke-color': '#fb7185',
+      },
+    });
+  }
+
+  // Public Live DOT Traffic Cameras layer
+  if (!map.getSource('live-traffic-cams')) {
+    map.addSource('live-traffic-cams', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'live-cams-selected',
+      type: 'circle',
+      source: 'live-traffic-cams',
+      filter: ['==', ['get', 'id'], '__none__'],
+      paint: {
+        'circle-radius': 18,
+        'circle-color': 'rgba(34, 211, 238, 0.2)',
+        'circle-stroke-width': 3,
+        'circle-stroke-color': '#67e8f9',
+      },
+    });
+    map.addLayer({
+      id: 'live-cams-icon',
+      type: 'symbol',
+      source: 'live-traffic-cams',
+      layout: {
+        'icon-image': 'live-cam-pin',
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 9, 0.62, 13, 0.85, 16, 1.0],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      },
+    });
+  }
+
+  // Overhead Airspace & Circling Aircraft layers
+  if (!map.getSource('airspace-trails')) {
+    map.addSource('airspace-trails', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'airspace-trails-line',
+      type: 'line',
+      source: 'airspace-trails',
+      paint: {
+        'line-color': [
+          'case',
+          ['==', ['get', 'isCircling'], true],
+          '#f43f5e',
+          ['==', ['get', 'isInteresting'], true],
+          '#fbbf24',
+          '#38bdf8',
+        ],
+        'line-width': ['case', ['==', ['get', 'isCircling'], true], 2.8, 1.8],
+        'line-dasharray': [3, 2],
+        'line-opacity': 0.85,
+      },
+    });
+  }
+
+  if (!map.getSource('airspace-points')) {
+    map.addSource('airspace-points', { type: 'geojson', data: emptyFc });
+    map.addLayer({
+      id: 'airspace-points-halo',
+      type: 'circle',
+      source: 'airspace-points',
+      paint: {
+        'circle-radius': ['case', ['==', ['get', 'isCircling'], true], 20, 12],
+        'circle-color': [
+          'case',
+          ['==', ['get', 'isCircling'], true],
+          '#f43f5e',
+          ['==', ['get', 'isInteresting'], true],
+          '#fbbf24',
+          '#38bdf8',
+        ],
+        'circle-opacity': ['case', ['==', ['get', 'isCircling'], true], 0.3, 0.16],
+      },
+    });
+    map.addLayer({
+      id: 'airspace-points-selected',
+      type: 'circle',
+      source: 'airspace-points',
+      filter: ['==', ['get', 'hex'], '__none__'],
+      paint: {
+        'circle-radius': 20,
+        'circle-color': 'rgba(255,255,255,0.1)',
+        'circle-stroke-width': 2.5,
+        'circle-stroke-color': '#ffffff',
+      },
+    });
+    map.addLayer({
+      id: 'airspace-points-icon',
+      type: 'symbol',
+      source: 'airspace-points',
+      layout: {
+        'icon-image': [
+          'case',
+          ['==', ['get', 'isCircling'], true],
+          'ac-circling',
+          ['==', ['get', 'isInteresting'], true],
+          'ac-flagged',
+          'ac-normal',
+        ],
+        'icon-rotate': ['get', 'trackDeg'],
+        'icon-rotation-alignment': 'map',
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 8, 0.65, 13, 0.88, 16, 1.0],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      },
+    });
+  }
 }
 
 export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   snapshot,
   incidents,
+  liveCameras,
+  aircraft,
   showIncidents,
+  showLiveCams,
+  showAirspace,
   onToggleIncidents,
+  onToggleLiveCams,
+  onToggleAirspace,
   selectedKey,
   selectedIncidentId,
+  selectedLiveCamId,
+  selectedAircraftHex,
   focusCoords,
   onSelectDevice,
   onSelectCamera,
+  onSelectLiveCam,
   onSelectIncident,
+  onSelectAircraft,
   onLocationUpdated,
   onViewportCenterChange,
 }) => {
@@ -466,26 +748,55 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const camerasByIdRef = useRef<Map<string, FixedSensorFeature>>(new Map());
   const incidentsByIdRef = useRef<Map<string, LiveIncident>>(new Map());
+  const liveCamsByIdRef = useRef<Map<string, LiveTrafficCamera>>(new Map());
+  const aircraftByHexRef = useRef<Map<string, OverheadAircraft>>(new Map());
   const snapshotRef = useRef<LiveStateSnapshot>(snapshot);
   snapshotRef.current = snapshot;
   const incidentsRef = useRef<LiveIncident[]>(incidents);
   incidentsRef.current = incidents;
+  const liveCamerasRef = useRef<LiveTrafficCamera[]>(liveCameras);
+  liveCamerasRef.current = liveCameras;
+  const aircraftRef = useRef<OverheadAircraft[]>(aircraft);
+  aircraftRef.current = aircraft;
   const showIncidentsRef = useRef<boolean>(showIncidents);
   showIncidentsRef.current = showIncidents;
+  const showLiveCamsRef = useRef<boolean>(showLiveCams);
+  showLiveCamsRef.current = showLiveCams;
+  const showAirspaceRef = useRef<boolean>(showAirspace);
+  showAirspaceRef.current = showAirspace;
   const selectedIncidentIdRef = useRef<string | null>(selectedIncidentId);
   selectedIncidentIdRef.current = selectedIncidentId;
+  const selectedLiveCamIdRef = useRef<string | null>(selectedLiveCamId);
+  selectedLiveCamIdRef.current = selectedLiveCamId;
+  const selectedAircraftHexRef = useRef<string | null>(selectedAircraftHex);
+  selectedAircraftHexRef.current = selectedAircraftHex;
   const onViewportChangeRef = useRef(onViewportCenterChange);
   onViewportChangeRef.current = onViewportCenterChange;
   const onSelectCameraRef = useRef(onSelectCamera);
   onSelectCameraRef.current = onSelectCamera;
+  const onSelectLiveCamRef = useRef(onSelectLiveCam);
+  onSelectLiveCamRef.current = onSelectLiveCam;
   const onSelectIncidentRef = useRef(onSelectIncident);
   onSelectIncidentRef.current = onSelectIncident;
+  const onSelectAircraftRef = useRef(onSelectAircraft);
+  onSelectAircraftRef.current = onSelectAircraft;
   const onSelectDeviceRef = useRef(onSelectDevice);
   onSelectDeviceRef.current = onSelectDevice;
 
   const [sensorStats, setSensorStats] = useState<FixedSensorStats | null>(null);
   const [visibleCount, setVisibleCount] = useState(0);
-  const [hoveredIncident, setHoveredIncident] = useState<LiveIncident | null>(null);
+  const [hoveredLabel, setHoveredLabel] = useState<{ title: string; sub: string } | null>(null);
+  const [routePanelOpen, setRoutePanelOpen] = useState(false);
+  const [routeDestQuery, setRouteDestQuery] = useState('');
+  const [routeProfile, setRouteProfile] = useState<'driving' | 'foot'>('driving');
+  const [routeBusy, setRouteBusy] = useState(false);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  const [routeAudit, setRouteAudit] = useState<RouteAuditResponse | null>(null);
+  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
+  const routeAuditRef = useRef<RouteAuditResponse | null>(null);
+  routeAuditRef.current = routeAudit;
+  const selectedRouteIdRef = useRef<string | null>(null);
+  selectedRouteIdRef.current = selectedRouteId;
   const [enabledKinds, setEnabledKinds] = useState<FixedSensorKind[]>([
     'plate',
     'camera',
@@ -580,6 +891,132 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       if (map.getLayer('incident-points-selected')) {
         map.setFilter('incident-points-selected', ['==', ['get', 'id'], selId ?? '__none__']);
       }
+    },
+    [],
+  );
+
+  const syncLiveCamsGeoData = useCallback(
+    (map: maplibregl.Map, list: LiveTrafficCamera[], show: boolean, selId: string | null) => {
+      const lookup = new Map<string, LiveTrafficCamera>();
+      for (const c of list) lookup.set(c.id, c);
+      liveCamsByIdRef.current = lookup;
+
+      if (!styleReadyRef.current) return;
+      ensureOverlayLayers(map);
+      const active = show ? list : [];
+      const src = map.getSource('live-traffic-cams') as maplibregl.GeoJSONSource | undefined;
+      if (src) {
+        src.setData({
+          type: 'FeatureCollection',
+          features: active.map((c) => ({
+            type: 'Feature' as const,
+            geometry: { type: 'Point' as const, coordinates: [c.lon, c.lat] },
+            properties: { id: c.id, name: c.name },
+          })),
+        });
+      }
+      if (map.getLayer('live-cams-selected')) {
+        map.setFilter('live-cams-selected', ['==', ['get', 'id'], selId ?? '__none__']);
+      }
+    },
+    [],
+  );
+
+  const syncAirspaceGeoData = useCallback(
+    (map: maplibregl.Map, list: OverheadAircraft[], show: boolean, selHex: string | null) => {
+      const lookup = new Map<string, OverheadAircraft>();
+      for (const a of list) lookup.set(a.hex, a);
+      aircraftByHexRef.current = lookup;
+
+      if (!styleReadyRef.current) return;
+      ensureOverlayLayers(map);
+      const active = show ? list : [];
+
+      const trailSrc = map.getSource('airspace-trails') as maplibregl.GeoJSONSource | undefined;
+      if (trailSrc) {
+        trailSrc.setData({
+          type: 'FeatureCollection',
+          features: active
+            .filter((a) => a.trail.length >= 2)
+            .map((a) => ({
+              type: 'Feature' as const,
+              geometry: {
+                type: 'LineString' as const,
+                coordinates: a.trail.map((pt) => [pt.lon, pt.lat]),
+              },
+              properties: {
+                hex: a.hex,
+                isCircling: a.isCircling,
+                isInteresting: a.isInteresting,
+              },
+            })),
+        });
+      }
+
+      const ptSrc = map.getSource('airspace-points') as maplibregl.GeoJSONSource | undefined;
+      if (ptSrc) {
+        ptSrc.setData({
+          type: 'FeatureCollection',
+          features: active.map((a) => ({
+            type: 'Feature' as const,
+            geometry: { type: 'Point' as const, coordinates: [a.lon, a.lat] },
+            properties: {
+              hex: a.hex,
+              callsign: a.callsign,
+              trackDeg: a.trackDeg ?? 0,
+              isCircling: a.isCircling,
+              isInteresting: a.isInteresting,
+            },
+          })),
+        });
+      }
+
+      if (map.getLayer('airspace-points-selected')) {
+        map.setFilter('airspace-points-selected', ['==', ['get', 'hex'], selHex ?? '__none__']);
+      }
+    },
+    [],
+  );
+
+  const syncRouteAuditGeoData = useCallback(
+    (map: maplibregl.Map, audit: RouteAuditResponse | null, selRouteId: string | null) => {
+      if (!styleReadyRef.current) return;
+      ensureOverlayLayers(map);
+
+      const routeSrc = map.getSource('route-audit') as maplibregl.GeoJSONSource | undefined;
+      const hitsSrc = map.getSource('route-audit-hits') as maplibregl.GeoJSONSource | undefined;
+
+      if (!audit || audit.routes.length === 0) {
+        routeSrc?.setData({ type: 'FeatureCollection', features: [] });
+        hitsSrc?.setData({ type: 'FeatureCollection', features: [] });
+        return;
+      }
+
+      const activeId =
+        selRouteId ?? audit.routes.find((r) => r.isCleanest)?.id ?? audit.routes[0].id;
+
+      routeSrc?.setData({
+        type: 'FeatureCollection',
+        features: audit.routes.map((rt) => ({
+          type: 'Feature' as const,
+          geometry: { type: 'LineString' as const, coordinates: rt.geometry },
+          properties: {
+            id: rt.id,
+            isCleanest: rt.isCleanest,
+            selected: rt.id === activeId,
+          },
+        })),
+      });
+
+      const activeRoute = audit.routes.find((r) => r.id === activeId) ?? audit.routes[0];
+      hitsSrc?.setData({
+        type: 'FeatureCollection',
+        features: activeRoute.hits.map((h) => ({
+          type: 'Feature' as const,
+          geometry: { type: 'Point' as const, coordinates: [h.lon, h.lat] },
+          properties: { id: h.id, kind: h.kind },
+        })),
+      });
     },
     [],
   );
@@ -765,6 +1202,19 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
         showIncidentsRef.current,
         selectedIncidentIdRef.current,
       );
+      syncLiveCamsGeoData(
+        map,
+        liveCamerasRef.current,
+        showLiveCamsRef.current,
+        selectedLiveCamIdRef.current,
+      );
+      syncAirspaceGeoData(
+        map,
+        aircraftRef.current,
+        showAirspaceRef.current,
+        selectedAircraftHexRef.current,
+      );
+      syncRouteAuditGeoData(map, routeAuditRef.current, selectedRouteIdRef.current);
       void refreshCameras(map);
       emitViewport();
     };
@@ -788,6 +1238,58 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       map.getCanvas().style.cursor = '';
     });
 
+    // Live Traffic Cameras interaction
+    map.on('click', 'live-cams-icon', (e) => {
+      const id = e.features?.[0]?.properties?.id;
+      if (typeof id === 'string') {
+        const cam = liveCamsByIdRef.current.get(id);
+        if (cam) onSelectLiveCamRef.current(cam);
+      }
+    });
+    map.on('mouseenter', 'live-cams-icon', (e) => {
+      map.getCanvas().style.cursor = 'pointer';
+      const id = e.features?.[0]?.properties?.id;
+      if (typeof id === 'string') {
+        const cam = liveCamsByIdRef.current.get(id);
+        if (cam) setHoveredLabel({ title: cam.name, sub: `${cam.source} · Click for live feed` });
+      }
+    });
+    map.on('mouseleave', 'live-cams-icon', () => {
+      map.getCanvas().style.cursor = '';
+      setHoveredLabel(null);
+    });
+
+    // Overhead Airspace interaction
+    const handleAcClick = (e: maplibregl.MapLayerMouseEvent) => {
+      const hex = e.features?.[0]?.properties?.hex;
+      if (typeof hex === 'string') {
+        const ac = aircraftByHexRef.current.get(hex);
+        if (ac) onSelectAircraftRef.current(ac);
+      }
+    };
+    const handleAcEnter = (e: maplibregl.MapLayerMouseEvent) => {
+      map.getCanvas().style.cursor = 'pointer';
+      const hex = e.features?.[0]?.properties?.hex;
+      if (typeof hex === 'string') {
+        const ac = aircraftByHexRef.current.get(hex);
+        if (ac) {
+          setHoveredLabel({
+            title: `${ac.callsign}${ac.isCircling ? ' (CIRCLING)' : ''}`,
+            sub: `${ac.operator ?? ac.aircraftType ?? 'Aircraft'} · ${ac.altFt !== null ? `${ac.altFt.toLocaleString()} ft` : ''}`,
+          });
+        }
+      }
+    };
+    const handleAcLeave = () => {
+      map.getCanvas().style.cursor = '';
+      setHoveredLabel(null);
+    };
+    for (const acLayer of ['airspace-points-icon', 'airspace-points-halo']) {
+      map.on('click', acLayer, handleAcClick);
+      map.on('mouseenter', acLayer, handleAcEnter);
+      map.on('mouseleave', acLayer, handleAcLeave);
+    }
+
     const handleIncidentClick = (e: maplibregl.MapLayerMouseEvent) => {
       const id = e.features?.[0]?.properties?.id;
       if (typeof id === 'string') {
@@ -799,13 +1301,13 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       map.getCanvas().style.cursor = 'pointer';
       const id = e.features?.[0]?.properties?.id;
       if (typeof id === 'string') {
-        const inc = incidentsByIdRef.current.get(id) ?? null;
-        setHoveredIncident(inc);
+        const inc = incidentsByIdRef.current.get(id);
+        if (inc) setHoveredLabel({ title: inc.title, sub: inc.source });
       }
     };
     const handleIncidentLeave = () => {
       map.getCanvas().style.cursor = '';
-      setHoveredIncident(null);
+      setHoveredLabel(null);
     };
 
     for (const layerId of ['incident-points-icon', 'incident-points-halo', 'incident-closures-line']) {
@@ -819,7 +1321,14 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       map.remove();
       mapRef.current = null;
     };
-  }, [refreshCameras, syncDynamicGeoData, syncIncidentGeoData]);
+  }, [
+    refreshCameras,
+    syncAirspaceGeoData,
+    syncDynamicGeoData,
+    syncIncidentGeoData,
+    syncLiveCamsGeoData,
+    syncRouteAuditGeoData,
+  ]);
 
   // Fly smoothly to selected incident when clicked in the left deck
   useEffect(() => {
@@ -850,6 +1359,83 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       ]);
     }
   }, [selectedIncidentId]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    syncLiveCamsGeoData(map, liveCameras, showLiveCams, selectedLiveCamIdRef.current);
+  }, [liveCameras, showLiveCams, syncLiveCamsGeoData]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+    if (map.getLayer('live-cams-selected')) {
+      map.setFilter('live-cams-selected', ['==', ['get', 'id'], selectedLiveCamId ?? '__none__']);
+    }
+  }, [selectedLiveCamId]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    syncAirspaceGeoData(map, aircraft, showAirspace, selectedAircraftHexRef.current);
+  }, [aircraft, showAirspace, syncAirspaceGeoData]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+    if (map.getLayer('airspace-points-selected')) {
+      map.setFilter('airspace-points-selected', [
+        '==',
+        ['get', 'hex'],
+        selectedAircraftHex ?? '__none__',
+      ]);
+    }
+  }, [selectedAircraftHex]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    syncRouteAuditGeoData(map, routeAudit, selectedRouteId);
+  }, [routeAudit, selectedRouteId, syncRouteAuditGeoData]);
+
+  const handleAuditRoute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!routeDestQuery.trim()) return;
+    setRouteBusy(true);
+    setRouteError(null);
+    try {
+      const geo = await api.geocode(routeDestQuery.trim());
+      if (geo.results.length === 0) {
+        setRouteError('Destination not found');
+        return;
+      }
+      const dest = geo.results[0];
+      const audit = await api.auditRouteExposure({
+        originLat: centerLat,
+        originLon: centerLon,
+        originLabel: snapshot.operatorLocation?.label ?? 'Current Pin',
+        destLat: dest.lat,
+        destLon: dest.lon,
+        destLabel: dest.displayName.split(',').slice(0, 2).join(', '),
+        profile: routeProfile,
+      });
+      setRouteAudit(audit);
+      const best = audit.routes.find((r) => r.isCleanest) ?? audit.routes[0];
+      setSelectedRouteId(best?.id ?? null);
+
+      // Fit map to route bounds
+      const map = mapRef.current;
+      if (map && best && best.geometry.length >= 2) {
+        const bounds = new maplibregl.LngLatBounds(best.geometry[0], best.geometry[0]);
+        for (const pt of best.geometry) bounds.extend(pt);
+        map.fitBounds(bounds, { padding: 110, duration: 750 });
+      }
+    } catch (err) {
+      setRouteError(err instanceof Error ? err.message : 'Route audit failed');
+    } finally {
+      setRouteBusy(false);
+    }
+  };
 
   // Immediately filter rendered MapLibre layers + refresh viewport query whenever toggles change
   useEffect(() => {
@@ -1010,38 +1596,159 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
     <div className="relative w-full h-full overflow-hidden">
       <div ref={containerRef} className="w-full h-full" />
 
-      {/* Top-Center Compact Jump-to-City / My Location Pill */}
-      <form
-        onSubmit={handleJumpPlace}
-        className="absolute top-16 left-1/2 -translate-x-1/2 z-10 hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-full backdrop-blur-xl bg-zinc-950/80 border border-white/10 shadow-xl text-xs"
-      >
-        <Search className="w-3.5 h-3.5 text-zinc-500 ml-1" />
-        <input
-          type="text"
-          value={placeQuery}
-          onChange={(e) => setPlaceQuery(e.target.value)}
-          placeholder="Jump to city, ZIP, or intersection…"
-          className="w-52 bg-transparent outline-none text-zinc-100 placeholder:text-zinc-500"
-        />
-        <button
-          type="button"
-          onClick={handleUseBrowserGps}
-          disabled={placeBusy}
-          title="Use my browser / MacBook real location"
-          className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/25 flex items-center gap-1 font-medium transition"
+      {/* Top-Center Compact Jump-to-City / My Location / Clean Route Pill */}
+      <div className="absolute top-16 left-1/2 -translate-x-1/2 z-10 hidden md:flex flex-col items-center gap-2">
+        <form
+          onSubmit={handleJumpPlace}
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full backdrop-blur-xl bg-zinc-950/80 border border-white/10 shadow-xl text-xs"
         >
-          <MapPin className="w-3 h-3" />
-          My Location
-        </button>
-        {placeMsg && <span className="text-amber-300 px-1.5">{placeMsg}</span>}
-      </form>
+          <Search className="w-3.5 h-3.5 text-zinc-500 ml-1" />
+          <input
+            type="text"
+            value={placeQuery}
+            onChange={(e) => setPlaceQuery(e.target.value)}
+            placeholder="Jump to city, ZIP, or intersection…"
+            className="w-48 bg-transparent outline-none text-zinc-100 placeholder:text-zinc-500"
+          />
+          <button
+            type="button"
+            onClick={handleUseBrowserGps}
+            disabled={placeBusy}
+            title="Use my browser / MacBook real location"
+            className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/25 flex items-center gap-1 font-medium transition"
+          >
+            <MapPin className="w-3 h-3" />
+            My Location
+          </button>
+          <button
+            type="button"
+            onClick={() => setRoutePanelOpen((v) => !v)}
+            title="Check ALPR & camera exposure along driving/walking routes"
+            className={`px-2.5 py-1 rounded-full border flex items-center gap-1 font-medium transition ${
+              routePanelOpen || routeAudit
+                ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                : 'bg-white/[0.04] border-white/10 text-zinc-300 hover:text-white'
+            }`}
+          >
+            <Navigation className="w-3 h-3" />
+            Clean Route
+          </button>
+          {placeMsg && <span className="text-amber-300 px-1.5">{placeMsg}</span>}
+        </form>
 
-      {/* Hover Preview Pill for GPU-rendered Incident Pins & Closures */}
-      {hoveredIncident && (
+        {routePanelOpen && (
+          <div className="w-[420px] rounded-2xl backdrop-blur-xl bg-zinc-950/92 border border-white/12 shadow-2xl p-3 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-zinc-100 flex items-center gap-1.5">
+                <Navigation className="w-3.5 h-3.5 text-emerald-400" />
+                Surveillance-Aware Route Audit
+              </span>
+              <div className="flex items-center gap-1">
+                {(['driving', 'foot'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setRouteProfile(mode)}
+                    className={`px-2 py-0.5 rounded-full text-[11px] capitalize border ${
+                      routeProfile === mode
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                        : 'border-white/10 text-zinc-400'
+                    }`}
+                  >
+                    {mode === 'foot' ? 'Walk' : 'Drive'}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoutePanelOpen(false);
+                    setRouteAudit(null);
+                    setSelectedRouteId(null);
+                  }}
+                  className="p-1 text-zinc-400 hover:text-white"
+                  title="Close & clear route"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <form onSubmit={handleAuditRoute} className="flex gap-1.5">
+              <input
+                type="text"
+                value={routeDestQuery}
+                onChange={(e) => setRouteDestQuery(e.target.value)}
+                placeholder="Destination address or landmark…"
+                className="flex-1 px-3 py-1.5 rounded-xl bg-white/[0.05] border border-white/10 outline-none focus:border-emerald-400/60 text-zinc-100 placeholder:text-zinc-500"
+              />
+              <button
+                type="submit"
+                disabled={routeBusy}
+                className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 font-medium hover:bg-emerald-500/30 disabled:opacity-50"
+              >
+                {routeBusy ? 'Auditing…' : 'Audit'}
+              </button>
+            </form>
+
+            {routeError && <div className="text-rose-300 text-[11px]">{routeError}</div>}
+
+            {routeAudit && (
+              <div className="space-y-1.5">
+                {routeAudit.routes.map((rt) => {
+                  const isSel = rt.id === selectedRouteId;
+                  return (
+                    <button
+                      key={rt.id}
+                      type="button"
+                      onClick={() => setSelectedRouteId(rt.id)}
+                      className={`w-full text-left p-2 rounded-xl border transition flex items-center justify-between gap-2 ${
+                        isSel
+                          ? rt.isCleanest
+                            ? 'bg-emerald-500/15 border-emerald-400/60'
+                            : 'bg-rose-500/15 border-rose-400/60'
+                          : 'bg-white/[0.03] border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      <div>
+                        <div className="font-semibold text-zinc-100 flex items-center gap-1.5">
+                          <span>{rt.label}</span>
+                          {rt.isCleanest && (
+                            <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px]">
+                              Lowest Exposure
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-zinc-400 mt-0.5">
+                          {rt.durationMin} min · {rt.distanceKm} km
+                        </div>
+                      </div>
+                      <div className="text-right font-mono text-[11px]">
+                        <div
+                          className={
+                            rt.counts.plate > 0 ? 'text-rose-300 font-semibold' : 'text-emerald-300'
+                          }
+                        >
+                          {rt.counts.plate} ALPR
+                        </div>
+                        <div className="text-[10px] text-zinc-400">
+                          {rt.counts.total} total cams
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Hover Preview Pill for GPU-rendered Pins */}
+      {hoveredLabel && (
         <div className="pointer-events-none absolute bottom-16 left-1/2 -translate-x-1/2 z-10 px-3 py-1.5 rounded-full backdrop-blur-xl bg-zinc-950/92 border border-white/15 shadow-2xl text-xs flex items-center gap-2 max-w-md">
-          <span className="font-semibold text-zinc-100 truncate">{hoveredIncident.title}</span>
+          <span className="font-semibold text-zinc-100 truncate">{hoveredLabel.title}</span>
           <span className="text-zinc-500">·</span>
-          <span className="text-zinc-400 shrink-0 text-[11px]">{hoveredIncident.source}</span>
+          <span className="text-zinc-400 shrink-0 text-[11px]">{hoveredLabel.sub}</span>
         </div>
       )}
 
@@ -1085,7 +1792,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
         })}
         <button
           onClick={onToggleIncidents}
-          title="Toggle live first-responder dispatches, road closures, and NWS/fire/quake hazards"
+          title="Toggle live first-responder dispatches, road closures, FAA TFRs, and NWS/fire/quake hazards"
           className={`px-2 py-1 rounded-full flex items-center gap-1.5 border transition ${
             showIncidents
               ? 'bg-yellow-500/15 border-yellow-400/40 text-yellow-200'
@@ -1095,7 +1802,37 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
           <span className="w-2.5 h-2.5 rounded-sm bg-yellow-400" />
           <span>Incidents ({incidents.length})</span>
         </button>
-        <span className="text-zinc-500 font-mono pl-1 pr-1.5">{visibleCount} cams</span>
+        <button
+          onClick={onToggleLiveCams}
+          title="Toggle clickable public DOT live traffic cameras (WSDOT / SDOT / Caltrans)"
+          className={`px-2 py-1 rounded-full flex items-center gap-1.5 border transition ${
+            showLiveCams
+              ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
+              : 'border-transparent text-zinc-500 opacity-50 hover:opacity-80'
+          }`}
+        >
+          <span className="w-2.5 h-2.5 rounded-full bg-cyan-400" />
+          <span>Live Cams ({liveCameras.length})</span>
+        </button>
+        <button
+          onClick={onToggleAirspace}
+          title="Toggle overhead low-altitude & flagged aircraft with circling/loiter detection"
+          className={`px-2 py-1 rounded-full flex items-center gap-1.5 border transition ${
+            showAirspace
+              ? aircraft.some((a) => a.isCircling)
+                ? 'bg-rose-500/20 border-rose-400/60 text-rose-200'
+                : 'bg-sky-500/15 border-sky-400/40 text-sky-200'
+              : 'border-transparent text-zinc-500 opacity-50 hover:opacity-80'
+          }`}
+        >
+          <span
+            className={`w-2.5 h-2.5 rounded-full ${
+              aircraft.some((a) => a.isCircling) ? 'bg-rose-400 animate-pulse' : 'bg-sky-400'
+            }`}
+          />
+          <span>Airspace ({aircraft.length})</span>
+        </button>
+        <span className="text-zinc-500 font-mono pl-1 pr-1.5">{visibleCount} fixed</span>
       </div>
 
       {/* Bottom-Right Basemap + Local Scale Controls */}

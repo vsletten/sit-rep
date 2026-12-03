@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   parseCaltransLcsJson,
   parseCustomGeoJson,
+  parseFaaTfrsGeoJson,
   parseKingCountyRoadAlertsGeoJson,
   parseNwsAlertsGeoJson,
+  parseOpenMeteoAqiJson,
   parsePseOutagesJson,
   parseSeattleFire911Json,
   parseTomTomIncidentsJson,
@@ -11,6 +13,7 @@ import {
   parseWsdotAlertsGeoJson,
   pickCaltransDistrict,
 } from '../src/incidents/incidentsService.ts';
+import { scannerLinksForCoords } from '../src/incidents/scannerLinks.ts';
 
 describe('IncidentsService Parsers', () => {
   it('parses Seattle Fire 911 CAD calls and filters out stale/invalid coordinates', () => {
@@ -297,5 +300,53 @@ describe('IncidentsService Parsers', () => {
     expect(pse[0].severity).toBe('severe');
     expect(pse[0].title).toContain('Bellevue');
     expect(pse[0].polygon?.[0]).toHaveLength(4);
+  });
+
+  it('parses FAA TFR polygons, Open-Meteo AQI/smoke readings, and regional OpenMHz/Broadcastify scanner links', () => {
+    const tfrs = parseFaaTfrsGeoJson(
+      {
+        features: [
+          {
+            id: 'tfr-1',
+            geometry: {
+              type: 'Polygon',
+              coordinates: [
+                [
+                  [-122.36, 47.59],
+                  [-122.3, 47.59],
+                  [-122.3, 47.64],
+                  [-122.36, 47.64],
+                  [-122.36, 47.59],
+                ],
+              ],
+            },
+            properties: {
+              NOTAM_KEY: '6/1234',
+              TITLE: 'VIP Security Airspace Restriction',
+              TYPE_CODE: 'VIP',
+              STATE: 'WA',
+            },
+          },
+        ],
+      },
+      47.61,
+      -122.33,
+    );
+    expect(tfrs).toHaveLength(1);
+    expect(tfrs[0].category).toBe('tfr');
+    expect(tfrs[0].severity).toBe('severe');
+    expect(tfrs[0].polygon).toBeDefined();
+
+    const env = parseOpenMeteoAqiJson({ current: { us_aqi: 138, pm2_5: 50.4 } });
+    expect(env?.aqi?.value).toBe(138);
+    expect(env?.aqi?.category).toBe('Unhealthy for Sensitive Groups');
+    expect(env?.aqi?.pm25).toBe(50.4);
+
+    const seaLinks = scannerLinksForCoords(47.61, -122.2);
+    expect(seaLinks.some((l) => l.provider === 'openmhz' && l.url.includes('psern'))).toBe(true);
+    expect(seaLinks.some((l) => l.provider === 'broadcastify' && l.url.includes('2974'))).toBe(true);
+
+    const genericLinks = scannerLinksForCoords(41.88, -87.63);
+    expect(genericLinks).toHaveLength(2);
   });
 });

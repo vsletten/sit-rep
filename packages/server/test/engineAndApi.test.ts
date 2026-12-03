@@ -216,4 +216,69 @@ describe('SitRepEngine & AnalystService', () => {
     expect(parsedFilter.classes).toContain('SURVEILLANCE');
     expect(parsedFilter.newWithinSec).toBe(300);
   });
+
+  it('triggers Chasing Your Tail co-traveler alerts and Karma AP alerts in SitRepEngine', () => {
+    const store = new SqliteStore(':memory:');
+    const engine = new SitRepEngine({
+      store,
+      assetsDir: ASSETS_DIR,
+      enableHostProbes: false,
+      enableSimulation: false,
+    });
+
+    const t0 = 1_700_100_000_000;
+    // Location A
+    engine.ingest({
+      type: 'location_fix',
+      at: t0,
+      source: 'corelocation',
+      lat: 47.6101,
+      lon: -122.2015,
+      label: 'Bellevue',
+    });
+    engine.ingest({
+      type: 'ble_adv',
+      at: t0 + 1000,
+      source: 'corebluetooth',
+      peripheralUuid: 'TAIL-DEVICE-001',
+      localName: 'Shadow-Hotspot',
+      rssi: -61,
+    });
+
+    // Move > 5 km away to Location B after 60s
+    engine.ingest({
+      type: 'location_fix',
+      at: t0 + 60_000,
+      source: 'corelocation',
+      lat: 47.6739,
+      lon: -122.1215,
+      label: 'Redmond',
+    });
+    engine.ingest({
+      type: 'ble_adv',
+      at: t0 + 61_000,
+      source: 'corebluetooth',
+      peripheralUuid: 'TAIL-DEVICE-001',
+      localName: 'Shadow-Hotspot',
+      rssi: -58,
+    });
+
+    // Karma AP broadcasting 4 SSIDs from one BSSID
+    const rogueBssid = 'DE:AD:BE:EF:12:34';
+    for (const [idx, ssid] of ['FreeWiFi', 'Starbucks', 'AirportGuest', 'Home5G'].entries()) {
+      engine.ingest({
+        type: 'wifi_scan',
+        at: t0 + 62_000 + idx * 1000,
+        source: 'corewlan',
+        networks: [{ bssid: rogueBssid, ssid, rssi: -48, channel: 6, security: 'OPEN' }],
+      });
+    }
+
+    const snap = engine.getSnapshot(t0 + 66_000);
+    expect(snap.coTravelers?.length).toBe(1);
+    expect(snap.coTravelers?.[0].deviceKey).toBe('BLE:TAIL-DEVICE-001');
+    expect(snap.alerts.some((a) => a.kind === 'co_traveler')).toBe(true);
+    expect(snap.alerts.some((a) => a.kind === 'karma_ap')).toBe(true);
+    expect(snap.networkIntegrity?.status).toBe('alert');
+  });
 });

@@ -4,9 +4,11 @@ import type {
   AlertNotice,
   AppSettings,
   ChannelBucket,
+  CoTravelerFinding,
   Fleet,
   LiveStateSnapshot,
   MfgRecord,
+  NetworkIntegrityStatus,
   SensorEvent,
   SensorHealth,
   SensorSourceId,
@@ -24,6 +26,8 @@ import { decodeRemoteId } from '../decoders/remoteId.ts';
 import { TrustedNetworksWatcher } from '../watchers/trustedNetworks.ts';
 import { FloodMonitor } from '../watchers/floodMonitor.ts';
 import { TrackerAndDroneWatcher } from '../watchers/trackerAndDroneWatch.ts';
+import { CoTravelerWatcher } from '../watchers/coTravelerWatcher.ts';
+import { NetworkIntegrityWatcher } from '../watchers/networkIntegrityWatcher.ts';
 import { formatCotXml, type SqliteStore } from '../storage/sqliteStore.ts';
 import { SimulationFeed } from './simulationFeed.ts';
 import { probeMacLocalLan } from './macHostProbes.ts';
@@ -43,11 +47,15 @@ export class SitRepEngine {
   readonly trustedWatcher: TrustedNetworksWatcher;
   readonly floodMonitor = new FloodMonitor();
   readonly trackerDroneWatcher = new TrackerAndDroneWatcher();
+  readonly coTravelerWatcher = new CoTravelerWatcher();
+  readonly networkIntegrityWatcher = new NetworkIntegrityWatcher();
   readonly simulation = new SimulationFeed();
 
   private sightings = new Map<string, Sighting>();
   private alerts = new Map<string, AlertNotice>();
   private sensors = new Map<SensorSourceId, SensorHealth>();
+  private lastPlaceRecordedAt = new Map<string, number>();
+  private coTravelers: CoTravelerFinding[] = [];
   private activeSitId: string | null = null;
   private operatorLocation: LiveStateSnapshot['operatorLocation'] = null;
   private hasRealLocation = false;
@@ -97,11 +105,32 @@ export class SitRepEngine {
           this.notifyListeners();
         }
       }, 8000);
-      this.timers.push(simTimer, lanTimer);
+      const netIntegrityTimer = setInterval(() => {
+        void this.probeNetworkIntegrity();
+      }, 60_000);
+      this.timers.push(simTimer, lanTimer, netIntegrityTimer);
       void probeMacLocalLan().then((ev) => {
         if (ev) this.ingest(ev);
       });
+      void this.probeNetworkIntegrity();
     }
+  }
+
+  async probeNetworkIntegrity(): Promise<NetworkIntegrityStatus> {
+    const res = await this.networkIntegrityWatcher.runLiveProbe();
+    for (const a of res.alerts) this.pushAlert(a);
+    this.notifyListeners();
+    return res.status;
+  }
+
+  private maybeRecordPlaceVisit(deviceKey: string, now: number): number | undefined {
+    const loc = this.operatorLocation;
+    if (!loc) return undefined;
+    const prevAt = this.lastPlaceRecordedAt.get(deviceKey) ?? 0;
+    if (now - prevAt < 45_000) return undefined;
+    this.lastPlaceRecordedAt.set(deviceKey, now);
+    const places = this.store.recordPlaceVisit(deviceKey, loc.lat, loc.lon, loc.label ?? null, now);
+    return places.length;
   }
 
   private initSensorHealth(): void {
@@ -392,6 +421,17 @@ export class SitRepEngine {
         const beaconFlood = this.floodMonitor.observeWifiBatch(batchForFlood, now);
         if (beaconFlood) this.pushAlert(beaconFlood);
 
+        const karmaAlerts = this.networkIntegrityWatcher.observeWifiScan(
+          event.networks.map((n) => ({
+            bssid: n.bssid,
+            ssid: n.ssid,
+            security: n.security,
+            rssi: n.rssi,
+          })),
+          now,
+        );
+        for (const ka of karmaAlerts) this.pushAlert(ka);
+
         for (const net of event.networks) {
           const bssid = net.bssid.toUpperCase();
           const key = `WIFI:${bssid}`;
@@ -482,6 +522,8 @@ export class SitRepEngine {
           };
 
           this.sightings.set(key, sighting);
+          const placeCnt = this.maybeRecordPlaceVisit(key, now);
+          if (placeCnt !== undefined) sighting.seenPlacesCount = placeCnt;
           if (this.activeSitId) this.store.saveSitSighting(this.activeSitId, sighting);
 
           if (sighting.extraAttention && !sighting.mine && !prev) {
@@ -661,6 +703,8 @@ export class SitRepEngine {
         };
 
         this.sightings.set(key, sighting);
+        const blePlaceCnt = this.maybeRecordPlaceVisit(key, now);
+        if (blePlaceCnt !== undefined) sighting.seenPlacesCount = blePlaceCnt;
         if (this.activeSitId) this.store.saveSitSighting(this.activeSitId, sighting);
 
         if (attentionNotes.length > 0 && !sighting.mine && isNew) {
@@ -1006,7 +1050,10 @@ export class SitRepEngine {
         };
 
         this.sightings.set(key, sighting);
+        const probePlaceCnt = this.maybeRecordPlaceVisit(key, now);
+        if (probePlaceCnt !== undefined) sighting.seenPlacesCount = probePlaceCnt;
         if (this.activeSitId) this.store.saveSitSighting(this.activeSitId, sighting);
+        this.evaluateDronesAndTrackers(now);
         break;
       }
 
@@ -1024,6 +1071,18 @@ export class SitRepEngine {
       now,
     });
     for (const a of trackerAlerts) this.pushAlert(a);
+
+    // Chasing Your Tail: evaluate cross-location co-travelers across all non-mine radios
+    const multiPlaceMap = this.store.getMultiPlaceDevices(2, 7 * 86_400_000, now);
+    if (multiPlaceMap.size > 0) {
+      const { findings, alerts: coAlerts } = this.coTravelerWatcher.evaluate(all, multiPlaceMap, {
+        now,
+      });
+      this.coTravelers = findings;
+      for (const ca of coAlerts) this.pushAlert(ca);
+    } else {
+      this.coTravelers = [];
+    }
 
     const drones = all
       .filter((s) => s.drone !== undefined)
@@ -1133,6 +1192,8 @@ export class SitRepEngine {
       sensors: Array.from(this.sensors.values()),
       channels: this.computeChannels(sightings),
       quarantinedFloodCount: this.floodMonitor.getQuarantinedCount(),
+      coTravelers: this.coTravelers,
+      networkIntegrity: this.networkIntegrityWatcher.getStatus(),
       settings: this.getSettings(),
     };
   }

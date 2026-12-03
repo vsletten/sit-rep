@@ -1,15 +1,138 @@
 import type {
+  EnvironmentStatus,
   IncidentFeedStatus,
   IncidentSeverity,
   IncidentsResponse,
   LiveIncident,
 } from '@sit-rep/shared';
 import { haversineMeters } from '../watchers/trustedNetworks.ts';
+import { scannerLinksForCoords } from './scannerLinks.ts';
 
 const USER_AGENT = 'sit-rep/0.1 (local-macos-situational-awareness)';
 
 function distKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   return Number((haversineMeters(lat1, lon1, lat2, lon2) / 1000).toFixed(1));
+}
+
+export function classifyUsAqi(aqi: number): string {
+  if (aqi <= 50) return 'Good';
+  if (aqi <= 100) return 'Moderate';
+  if (aqi <= 150) return 'Unhealthy for Sensitive Groups';
+  if (aqi <= 200) return 'Unhealthy';
+  if (aqi <= 300) return 'Very Unhealthy';
+  return 'Hazardous';
+}
+
+export function parseOpenMeteoAqiJson(
+  raw: {
+    current?: {
+      us_aqi?: number;
+      pm2_5?: number;
+    };
+  },
+  now = Date.now(),
+): EnvironmentStatus | undefined {
+  const aqi = raw.current?.us_aqi;
+  if (typeof aqi !== 'number' || !Number.isFinite(aqi)) return undefined;
+  const pm25 = typeof raw.current?.pm2_5 === 'number' ? Number(raw.current.pm2_5.toFixed(1)) : undefined;
+  return {
+    updatedAt: now,
+    aqi: {
+      value: Math.round(aqi),
+      category: classifyUsAqi(aqi),
+      pm25,
+      source: 'Open-Meteo Air Quality',
+    },
+  };
+}
+
+export function parseFaaTfrsGeoJson(
+  raw: {
+    features?: Array<{
+      id?: string | number;
+      geometry?: { type?: string; coordinates?: unknown };
+      properties?: Record<string, unknown>;
+    }>;
+  },
+  centerLat: number,
+  centerLon: number,
+  maxRadiusKm = 180,
+): LiveIncident[] {
+  const out: LiveIncident[] = [];
+  for (let i = 0; i < (raw.features ?? []).length; i++) {
+    const f = raw.features![i];
+    const p = f.properties ?? {};
+    let lat = NaN;
+    let lon = NaN;
+    let polygon: number[][][] | undefined;
+
+    if (f.geometry?.type === 'Polygon' && Array.isArray(f.geometry.coordinates)) {
+      polygon = f.geometry.coordinates as number[][][];
+      const ring = polygon[0] ?? [];
+      if (ring.length > 0) {
+        lon = ring.reduce((acc, pt) => acc + Number(pt[0]), 0) / ring.length;
+        lat = ring.reduce((acc, pt) => acc + Number(pt[1]), 0) / ring.length;
+      }
+    } else if (f.geometry?.type === 'MultiPolygon' && Array.isArray(f.geometry.coordinates)) {
+      const firstPoly = (f.geometry.coordinates as number[][][][])[0];
+      if (firstPoly) {
+        polygon = firstPoly;
+        const ring = firstPoly[0] ?? [];
+        if (ring.length > 0) {
+          lon = ring.reduce((acc, pt) => acc + Number(pt[0]), 0) / ring.length;
+          lat = ring.reduce((acc, pt) => acc + Number(pt[1]), 0) / ring.length;
+        }
+      }
+    } else if (f.geometry?.type === 'Point' && Array.isArray(f.geometry.coordinates)) {
+      const c = f.geometry.coordinates as number[];
+      lon = Number(c[0]);
+      lat = Number(c[1]);
+    }
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const d = distKm(centerLat, centerLon, lat, lon);
+    if (d > maxRadiusKm) continue;
+
+    const notamKey = String(p.NOTAM_KEY ?? p.notam_id ?? p.NOTAM ?? f.id ?? i).trim();
+    const titleRaw = String(p.TITLE ?? p.title ?? p.LEGAL ?? p.TYPE_CODE ?? 'FAA Airspace Restriction').trim();
+    const typeCode = String(p.TYPE_CODE ?? p.type ?? '').toUpperCase();
+    const lowerAll = `${titleRaw} ${typeCode} ${String(p.STATE ?? '')}`.toLowerCase();
+
+    const severity: IncidentSeverity =
+      lowerAll.includes('vip') ||
+      lowerAll.includes('security') ||
+      lowerAll.includes('hazard') ||
+      lowerAll.includes('fire') ||
+      lowerAll.includes('national defense')
+        ? 'severe'
+        : 'moderate';
+
+    const state = p.STATE ? String(p.STATE) : undefined;
+    out.push({
+      id: `faa-tfr:${notamKey}`,
+      category: 'tfr',
+      severity,
+      title: `FAA TFR: ${titleRaw.slice(0, 72)}`,
+      summary: [
+        notamKey ? `NOTAM ${notamKey}` : '',
+        typeCode ? `Type: ${typeCode}` : '',
+        p.CNS_LOCATION_DESCRIPTION ? String(p.CNS_LOCATION_DESCRIPTION) : '',
+        p.LAST_MOD_DATETIME ? `Updated ${String(p.LAST_MOD_DATETIME)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+        .slice(0, 300) || 'Active FAA Temporary Flight Restriction airspace.',
+      source: 'FAA TFR Airspace',
+      lat,
+      lon,
+      polygon,
+      address: state ? `${state} Airspace` : undefined,
+      reportedAt: Date.now(),
+      distanceKm: d,
+      url: 'https://tfr.faa.gov/',
+    });
+  }
+  return out;
 }
 
 export function pickCaltransDistrict(lat: number, lon: number): number | null {
@@ -745,6 +868,8 @@ export class IncidentsService {
       }
     };
 
+    let environment: EnvironmentStatus | undefined;
+
     const tasks: Array<Promise<void>> = [
       // 1. NWS Active Alerts (Nationwide US, zero key)
       runFeed('nws', 'NWS Severe & Civil Alerts', async () => {
@@ -774,6 +899,46 @@ export class IncidentsService {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return parseUsgsQuakesGeoJson(await r.json(), params.lat, params.lon);
       }),
+
+      // 3b. FAA Temporary Flight Restrictions (VIP / Security / Wildfire Airspace)
+      runFeed('faa-tfr', 'FAA Airspace TFRs', async () => {
+        const urls = [
+          'https://tfr.faa.gov/geoserver/TFR/ows?service=WFS&version=1.0.0&request=GetFeature&typeName=TFR:V_TFR_LOC&outputFormat=application/json',
+          'https://raw.githubusercontent.com/airframesio/data/master/data/json/faa/tfrs.geojson',
+        ];
+        let lastErr = 'FAA TFR unavailable';
+        for (const u of urls) {
+          try {
+            const r = await fetch(u, {
+              headers: { 'User-Agent': USER_AGENT },
+              signal: AbortSignal.timeout(8_000),
+            });
+            if (!r.ok) {
+              lastErr = `HTTP ${r.status}`;
+              continue;
+            }
+            return parseFaaTfrsGeoJson(await r.json(), params.lat, params.lon);
+          } catch (err) {
+            lastErr = err instanceof Error ? err.message : String(err);
+          }
+        }
+        throw new Error(lastErr);
+      }),
+
+      // 3c. Open-Meteo Local Air Quality / Wildfire Smoke PM2.5 (Zero key, global)
+      (async () => {
+        try {
+          const r = await fetch(
+            `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${params.lat.toFixed(4)}&longitude=${params.lon.toFixed(4)}&current=us_aqi,pm2_5`,
+            { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(6_000) },
+          );
+          if (r.ok) {
+            environment = parseOpenMeteoAqiJson(await r.json(), now);
+          }
+        } catch {
+          // Non-fatal
+        }
+      })(),
     ];
 
     // 4. Auto-detected Regional Free 911 Fire/EMS, DOT Road Closures & Utility Outages
@@ -935,10 +1100,18 @@ export class IncidentsService {
       return distA - distB;
     });
 
+    // Attach OpenMHz / Broadcastify one-click scanner links to 911 Fire/EMS incidents
+    for (const inc of allIncidents) {
+      if (inc.category === 'fire_ems' && !inc.scannerLinks) {
+        inc.scannerLinks = scannerLinksForCoords(inc.lat, inc.lon);
+      }
+    }
+
     const response: IncidentsResponse = {
       updatedAt: now,
       feeds,
       incidents: allIncidents,
+      environment,
     };
 
     this.latestSnapshot = allIncidents;

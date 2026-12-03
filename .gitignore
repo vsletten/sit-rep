@@ -6,6 +6,7 @@ build/
 *.db-wal
 .DS_Store
 assets/plate-readers.geojson.gz
+assets/plane-alert-db.csv
 sensors/macos-sensor/.build/
 sensors/macos-sensor/dist/
 .env

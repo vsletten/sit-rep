@@ -1,4 +1,5 @@
 import type {
+  AirspaceResponse,
   AppSettings,
   FilterQuery,
   FixedSensorFeature,
@@ -7,9 +8,14 @@ import type {
   Fleet,
   IncidentsResponse,
   LiveStateSnapshot,
+  LiveTrafficCamera,
+  NetworkIntegrityStatus,
+  PointExposureSummary,
+  RouteAuditResponse,
   Sighting,
   SitDiffResult,
   SitSummary,
+  TrafficCamerasResponse,
   TrustedNetworkProfile,
 } from '@sit-rep/shared';
 
@@ -108,6 +114,65 @@ export const api = {
     if (params.force) qs.set('force', '1');
     return jsonReq<IncidentsResponse>(`/api/incidents?${qs.toString()}`);
   },
+  getLiveTrafficCameras: (params: {
+    lat: number;
+    lon: number;
+    minLat?: number;
+    minLon?: number;
+    maxLat?: number;
+    maxLon?: number;
+    force?: boolean;
+  }) => {
+    const qs = new URLSearchParams({
+      lat: String(params.lat),
+      lon: String(params.lon),
+    });
+    if (params.minLat !== undefined) qs.set('minLat', String(params.minLat));
+    if (params.minLon !== undefined) qs.set('minLon', String(params.minLon));
+    if (params.maxLat !== undefined) qs.set('maxLat', String(params.maxLat));
+    if (params.maxLon !== undefined) qs.set('maxLon', String(params.maxLon));
+    if (params.force) qs.set('force', '1');
+    return jsonReq<TrafficCamerasResponse>(`/api/cameras/live?${qs.toString()}`);
+  },
+  getNearestLiveCamera: (lat: number, lon: number, maxKm = 3.5) =>
+    jsonReq<{ camera: LiveTrafficCamera | null }>(
+      `/api/cameras/nearest?lat=${lat}&lon=${lon}&maxKm=${maxKm}`,
+    ),
+  cameraImageProxyUrl: (imageUrl: string, bust?: number) =>
+    `/api/cameras/image?url=${encodeURIComponent(imageUrl)}${bust ? `&t=${bust}` : ''}`,
+  getAirspace: (params: {
+    lat: number;
+    lon: number;
+    radiusNm?: number;
+    all?: boolean;
+    force?: boolean;
+  }) => {
+    const qs = new URLSearchParams({
+      lat: String(params.lat),
+      lon: String(params.lon),
+    });
+    if (params.radiusNm !== undefined) qs.set('radiusNm', String(params.radiusNm));
+    if (params.all) qs.set('all', '1');
+    if (params.force) qs.set('force', '1');
+    return jsonReq<AirspaceResponse>(`/api/airspace?${qs.toString()}`);
+  },
+  getPointExposure: (lat: number, lon: number) =>
+    jsonReq<PointExposureSummary>(`/api/exposure/point?lat=${lat}&lon=${lon}`),
+  auditRouteExposure: (body: {
+    originLat?: number;
+    originLon?: number;
+    originLabel?: string;
+    destLat: number;
+    destLon: number;
+    destLabel: string;
+    profile?: 'driving' | 'foot';
+  }) =>
+    jsonReq<RouteAuditResponse>('/api/exposure/route', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  probeNetworkIntegrity: () =>
+    jsonReq<NetworkIntegrityStatus>('/api/network/probe', { method: 'POST' }),
   getSignatures: () => jsonReq<{ fleets: Fleet[] }>('/api/signatures'),
   saveSignature: (fleet: Partial<Fleet>) =>
     jsonReq<{ fleet: Fleet }>('/api/signatures', {

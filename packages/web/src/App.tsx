@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { HelpCircle, Settings, Sparkles } from 'lucide-react';
+import { HelpCircle, Settings, ShieldAlert, ShieldCheck, Sparkles, Wind } from 'lucide-react';
 import type {
+  EnvironmentStatus,
   FixedSensorFeature,
   IncidentFeedStatus,
   LiveIncident,
   LiveStateSnapshot,
+  LiveTrafficCamera,
+  OverheadAircraft,
+  PointExposureSummary,
 } from '@sit-rep/shared';
 import { api, type LlmResponse } from './api.ts';
 import { bucketOf } from './humanize.ts';
@@ -23,10 +27,22 @@ export const App: React.FC = () => {
   const [view, setView] = useState<ViewMode>('map');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [selectedCamera, setSelectedCamera] = useState<FixedSensorFeature | null>(null);
+  const [selectedLiveCam, setSelectedLiveCam] = useState<LiveTrafficCamera | null>(null);
   const [selectedIncident, setSelectedIncident] = useState<LiveIncident | null>(null);
+  const [selectedAircraft, setSelectedAircraft] = useState<OverheadAircraft | null>(null);
+  const [showNetworkDetail, setShowNetworkDetail] = useState(false);
+
   const [incidents, setIncidents] = useState<LiveIncident[]>([]);
   const [incidentFeeds, setIncidentFeeds] = useState<IncidentFeedStatus[]>([]);
+  const [environment, setEnvironment] = useState<EnvironmentStatus | undefined>(undefined);
+  const [liveCameras, setLiveCameras] = useState<LiveTrafficCamera[]>([]);
+  const [aircraft, setAircraft] = useState<OverheadAircraft[]>([]);
+  const [pointExposure, setPointExposure] = useState<PointExposureSummary | null>(null);
+
   const [showIncidents, setShowIncidents] = useState(true);
+  const [showLiveCams, setShowLiveCams] = useState(true);
+  const [showAirspace, setShowAirspace] = useState(true);
+
   const [focusCoords, setFocusCoords] = useState<{ lat: number; lon: number; seq: number } | null>(
     null,
   );
@@ -44,6 +60,16 @@ export const App: React.FC = () => {
     maxLon: number;
   } | null>(null);
 
+  const clearSelection = useCallback(() => {
+    setSelectedKey(null);
+    setSelectedCamera(null);
+    setSelectedLiveCam(null);
+    setSelectedIncident(null);
+    setSelectedAircraft(null);
+    setShowNetworkDetail(false);
+    setAnalystOutput(null);
+  }, []);
+
   const refreshState = useCallback(async () => {
     try {
       const snap = await api.getState();
@@ -53,24 +79,82 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const refreshIncidents = useCallback(async (force = false) => {
-    const vp = viewportRef.current;
-    const lat = vp?.lat ?? snapshot?.operatorLocation?.lat ?? 37.7749;
-    const lon = vp?.lon ?? snapshot?.operatorLocation?.lon ?? -122.4194;
+  const refreshIncidents = useCallback(
+    async (force = false) => {
+      const vp = viewportRef.current;
+      const lat = vp?.lat ?? snapshot?.operatorLocation?.lat ?? 37.7749;
+      const lon = vp?.lon ?? snapshot?.operatorLocation?.lon ?? -122.4194;
+      try {
+        const res = await api.getIncidents({
+          lat,
+          lon,
+          minLat: vp?.minLat,
+          minLon: vp?.minLon,
+          maxLat: vp?.maxLat,
+          maxLon: vp?.maxLon,
+          force,
+        });
+        setIncidents(res.incidents);
+        setIncidentFeeds(res.feeds);
+        if (res.environment) setEnvironment(res.environment);
+      } catch {
+        // Non-fatal if offline
+      }
+    },
+    [snapshot?.operatorLocation?.lat, snapshot?.operatorLocation?.lon],
+  );
+
+  const refreshLiveCameras = useCallback(
+    async (force = false) => {
+      const vp = viewportRef.current;
+      const lat = vp?.lat ?? snapshot?.operatorLocation?.lat ?? 37.7749;
+      const lon = vp?.lon ?? snapshot?.operatorLocation?.lon ?? -122.4194;
+      try {
+        const res = await api.getLiveTrafficCameras({
+          lat,
+          lon,
+          minLat: vp?.minLat,
+          minLon: vp?.minLon,
+          maxLat: vp?.maxLat,
+          maxLon: vp?.maxLon,
+          force,
+        });
+        setLiveCameras(res.cameras);
+      } catch {
+        // Non-fatal if offline
+      }
+    },
+    [snapshot?.operatorLocation?.lat, snapshot?.operatorLocation?.lon],
+  );
+
+  const refreshAirspace = useCallback(
+    async (force = false) => {
+      const vp = viewportRef.current;
+      const lat = vp?.lat ?? snapshot?.operatorLocation?.lat ?? 37.7749;
+      const lon = vp?.lon ?? snapshot?.operatorLocation?.lon ?? -122.4194;
+      try {
+        const res = await api.getAirspace({ lat, lon, radiusNm: 20, force });
+        setAircraft(res.aircraft);
+        // Keep selected aircraft telemetry fresh if open
+        setSelectedAircraft((prev) => {
+          if (!prev) return null;
+          return res.aircraft.find((a) => a.hex === prev.hex) ?? prev;
+        });
+      } catch {
+        // Non-fatal if offline
+      }
+    },
+    [snapshot?.operatorLocation?.lat, snapshot?.operatorLocation?.lon],
+  );
+
+  const refreshPointExposure = useCallback(async () => {
+    const loc = snapshot?.operatorLocation;
+    if (!loc) return;
     try {
-      const res = await api.getIncidents({
-        lat,
-        lon,
-        minLat: vp?.minLat,
-        minLon: vp?.minLon,
-        maxLat: vp?.maxLat,
-        maxLon: vp?.maxLon,
-        force,
-      });
-      setIncidents(res.incidents);
-      setIncidentFeeds(res.feeds);
+      const res = await api.getPointExposure(loc.lat, loc.lon);
+      setPointExposure(res);
     } catch {
-      // Non-fatal if offline
+      // Non-fatal
     }
   }, [snapshot?.operatorLocation?.lat, snapshot?.operatorLocation?.lon]);
 
@@ -107,13 +191,30 @@ export const App: React.FC = () => {
     };
   }, [refreshState]);
 
-  // Periodic live incidents refresh (every 90s)
+  // Periodic live incidents + traffic cameras refresh
   useEffect(() => {
     if (!snapshot) return;
     void refreshIncidents(false);
-    const id = window.setInterval(() => void refreshIncidents(false), 90_000);
+    void refreshLiveCameras(false);
+    const id = window.setInterval(() => {
+      void refreshIncidents(false);
+      void refreshLiveCameras(false);
+    }, 90_000);
     return () => window.clearInterval(id);
-  }, [Boolean(snapshot), refreshIncidents]);
+  }, [Boolean(snapshot), refreshIncidents, refreshLiveCameras]);
+
+  // Periodic overhead airspace refresh (every 15s when enabled)
+  useEffect(() => {
+    if (!snapshot || !showAirspace) return;
+    void refreshAirspace(false);
+    const id = window.setInterval(() => void refreshAirspace(false), 15_000);
+    return () => window.clearInterval(id);
+  }, [Boolean(snapshot), showAirspace, refreshAirspace]);
+
+  // Refresh local surveillance exposure summary when operator pin changes
+  useEffect(() => {
+    void refreshPointExposure();
+  }, [refreshPointExposure]);
 
   const handleViewportChange = useCallback(
     (vp: {
@@ -132,34 +233,48 @@ export const App: React.FC = () => {
         Math.abs(prev.lon - vp.lon) > 0.08
       ) {
         void refreshIncidents(false);
+        void refreshLiveCameras(false);
+        if (showAirspace) void refreshAirspace(false);
       }
     },
-    [refreshIncidents],
+    [refreshIncidents, refreshLiveCameras, refreshAirspace, showAirspace],
   );
 
-  const handleSelectDevice = useCallback((key: string) => {
-    setSelectedCamera(null);
-    setSelectedIncident(null);
-    setSelectedKey(key);
-    setAnalystOutput(null);
-  }, []);
+  const handleSelectDevice = useCallback(
+    (key: string) => {
+      clearSelection();
+      setSelectedKey(key);
+    },
+    [clearSelection],
+  );
 
-  const handleSelectCamera = useCallback((cam: FixedSensorFeature) => {
-    setSelectedKey(null);
-    setSelectedIncident(null);
-    setAnalystOutput(null);
-    setSelectedCamera(cam);
-  }, []);
+  const handleSelectCamera = useCallback(
+    (cam: FixedSensorFeature) => {
+      clearSelection();
+      setSelectedCamera(cam);
+    },
+    [clearSelection],
+  );
 
-  const handleSelectIncident = useCallback((inc: LiveIncident, shouldFly = false) => {
-    setSelectedKey(null);
-    setSelectedCamera(null);
-    setAnalystOutput(null);
-    setSelectedIncident(inc);
-    if (shouldFly) {
-      setFocusCoords((prev) => ({ lat: inc.lat, lon: inc.lon, seq: (prev?.seq ?? 0) + 1 }));
-    }
-  }, []);
+  const handleSelectLiveCam = useCallback(
+    (cam: LiveTrafficCamera) => {
+      clearSelection();
+      setSelectedLiveCam(cam);
+      setFocusCoords((prev) => ({ lat: cam.lat, lon: cam.lon, seq: (prev?.seq ?? 0) + 1 }));
+    },
+    [clearSelection],
+  );
+
+  const handleSelectIncident = useCallback(
+    (inc: LiveIncident, shouldFly = false) => {
+      clearSelection();
+      setSelectedIncident(inc);
+      if (shouldFly) {
+        setFocusCoords((prev) => ({ lat: inc.lat, lon: inc.lon, seq: (prev?.seq ?? 0) + 1 }));
+      }
+    },
+    [clearSelection],
+  );
 
   const handleSelectIncidentFromMap = useCallback(
     (inc: LiveIncident) => handleSelectIncident(inc, false),
@@ -170,6 +285,37 @@ export const App: React.FC = () => {
     (inc: LiveIncident) => handleSelectIncident(inc, true),
     [handleSelectIncident],
   );
+
+  const handleSelectAircraft = useCallback(
+    (ac: OverheadAircraft, shouldFly = false) => {
+      clearSelection();
+      setSelectedAircraft(ac);
+      if (shouldFly) {
+        setFocusCoords((prev) => ({ lat: ac.lat, lon: ac.lon, seq: (prev?.seq ?? 0) + 1 }));
+      }
+    },
+    [clearSelection],
+  );
+
+  const handleSelectAircraftFromMap = useCallback(
+    (ac: OverheadAircraft) => handleSelectAircraft(ac, false),
+    [handleSelectAircraft],
+  );
+
+  const handleSelectAircraftFromDeck = useCallback(
+    (ac: OverheadAircraft) => handleSelectAircraft(ac, true),
+    [handleSelectAircraft],
+  );
+
+  const handleOpenNetworkDetail = () => {
+    clearSelection();
+    setShowNetworkDetail(true);
+  };
+
+  const handleProbeNetwork = async () => {
+    await api.probeNetworkIntegrity();
+    await refreshState();
+  };
 
   const handleAskDeviceAi = async (key: string) => {
     setAnalystLoading(true);
@@ -182,9 +328,7 @@ export const App: React.FC = () => {
   };
 
   const handleQuickSitrep = async () => {
-    setSelectedCamera(null);
-    setSelectedIncident(null);
-    setSelectedKey(null);
+    clearSelection();
     setView('map');
     setAnalystLoading(true);
     try {
@@ -208,13 +352,15 @@ export const App: React.FC = () => {
   ).length;
   const selectedSighting =
     snapshot.sightings.find((s) => s.key === selectedKey) ?? null;
+  const net = snapshot.networkIntegrity ?? null;
+  const circlingCount = aircraft.filter((a) => a.isCircling).length;
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#070b10] text-zinc-100">
       {/* Floating Minimal Top HUD */}
       <header className="pointer-events-none fixed top-3 left-4 right-4 z-30 flex flex-wrap items-center justify-between gap-2">
         {/* Left Calm Status Pill */}
-        <div className="pointer-events-auto flex items-center gap-3 px-3.5 py-2 rounded-full backdrop-blur-xl bg-zinc-950/82 border border-white/10 shadow-2xl text-xs">
+        <div className="pointer-events-auto flex items-center gap-2.5 px-3.5 py-2 rounded-full backdrop-blur-xl bg-zinc-950/82 border border-white/10 shadow-2xl text-xs">
           <span className="flex items-center gap-2 font-mono font-bold tracking-widest text-zinc-100">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             SIT-REP
@@ -234,12 +380,71 @@ export const App: React.FC = () => {
               {worthCount > 0 ? `${worthCount} Worth a Look` : 'All Quiet'}
             </span>
           </button>
+
+          {circlingCount > 0 && (
+            <>
+              <span className="text-white/15 hidden sm:inline">|</span>
+              <span className="text-rose-400 font-semibold hidden sm:inline animate-pulse">
+                {circlingCount} Circling Overhead
+              </span>
+            </>
+          )}
+
           {incidents.length > 0 && (
             <>
               <span className="text-white/15 hidden sm:inline">|</span>
               <span className="text-rose-300 hidden sm:inline">
-                {incidents.length} Live Incidents
+                {incidents.length} Incidents
               </span>
+            </>
+          )}
+
+          {environment?.aqi && (
+            <>
+              <span className="text-white/15 hidden md:inline">|</span>
+              <span
+                title={`Local Air Quality: ${environment.aqi.category}${environment.aqi.pm25 !== undefined ? ` (PM2.5 ${environment.aqi.pm25} µg/m³)` : ''}`}
+                className={`hidden md:flex items-center gap-1 font-mono text-[11px] ${
+                  environment.aqi.value >= 150
+                    ? 'text-rose-400 font-semibold'
+                    : environment.aqi.value >= 100
+                      ? 'text-amber-300'
+                      : 'text-zinc-300'
+                }`}
+              >
+                <Wind className="w-3 h-3" />
+                AQI {environment.aqi.value}
+              </span>
+            </>
+          )}
+
+          {net && (
+            <>
+              <span className="text-white/15 hidden md:inline">|</span>
+              <button
+                onClick={handleOpenNetworkDetail}
+                title="Inspect DNS, Captive Portal, VPN Egress & Karma AP Guard"
+                className={`hidden md:flex items-center gap-1 text-[11px] font-medium transition ${
+                  net.status === 'alert'
+                    ? 'text-rose-400 font-semibold animate-pulse'
+                    : net.status === 'warn'
+                      ? 'text-amber-300'
+                      : 'text-emerald-300 hover:text-emerald-200'
+                }`}
+              >
+                {net.status === 'alert' || net.status === 'warn' ? (
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                )}
+                {net.status === 'alert'
+                  ? 'Net Alert'
+                  : net.status === 'warn'
+                    ? 'Net Warn'
+                    : net.vpnInterfaceActive
+                      ? 'VPN OK'
+                      : 'Net OK'}
+              </button>
             </>
           )}
         </div>
@@ -300,46 +505,66 @@ export const App: React.FC = () => {
           <LocalMapCanvas
             snapshot={snapshot}
             incidents={incidents}
+            liveCameras={liveCameras}
+            aircraft={aircraft}
             showIncidents={showIncidents}
+            showLiveCams={showLiveCams}
+            showAirspace={showAirspace}
             onToggleIncidents={() => setShowIncidents((v) => !v)}
+            onToggleLiveCams={() => setShowLiveCams((v) => !v)}
+            onToggleAirspace={() => setShowAirspace((v) => !v)}
             selectedKey={selectedKey}
             selectedIncidentId={selectedIncident?.id ?? null}
+            selectedLiveCamId={selectedLiveCam?.id ?? null}
+            selectedAircraftHex={selectedAircraft?.hex ?? null}
             focusCoords={focusCoords}
             onSelectDevice={handleSelectDevice}
             onSelectCamera={handleSelectCamera}
+            onSelectLiveCam={handleSelectLiveCam}
             onSelectIncident={handleSelectIncidentFromMap}
+            onSelectAircraft={handleSelectAircraftFromMap}
             onLocationUpdated={() => {
               void refreshState();
               void refreshIncidents(true);
+              void refreshLiveCameras(true);
+              void refreshAirspace(true);
+              void refreshPointExposure();
             }}
             onViewportCenterChange={handleViewportChange}
           />
           <AroundYourMacDeck
             sightings={snapshot.sightings}
             incidents={incidents}
+            aircraft={aircraft}
+            coTravelers={snapshot.coTravelers ?? []}
+            pointExposure={pointExposure}
             now={snapshot.now}
             locationLabel={snapshot.operatorLocation?.label}
             sensors={snapshot.sensors}
             selectedKey={selectedKey}
             selectedIncidentId={selectedIncident?.id ?? null}
+            selectedAircraftHex={selectedAircraft?.hex ?? null}
             onSelect={handleSelectDevice}
             onSelectIncident={handleSelectIncidentFromDeck}
+            onSelectAircraft={handleSelectAircraftFromDeck}
             onOpenControls={() => setControlsOpen(true)}
           />
           <ContextDetailCard
             sighting={selectedSighting}
             selectedCamera={selectedCamera}
+            selectedLiveCam={selectedLiveCam}
             selectedIncident={selectedIncident}
+            selectedAircraft={selectedAircraft}
+            networkIntegrity={net}
+            showNetworkDetail={showNetworkDetail}
+            coTravelers={snapshot.coTravelers ?? []}
             analystOutput={analystOutput}
             analystLoading={analystLoading}
-            onClose={() => {
-              setSelectedKey(null);
-              setSelectedCamera(null);
-              setSelectedIncident(null);
-              setAnalystOutput(null);
-            }}
+            onClose={clearSelection}
             onAskAi={handleAskDeviceAi}
             onHunt={() => setView('hunt')}
+            onSelectLiveCam={handleSelectLiveCam}
+            onProbeNetwork={handleProbeNetwork}
             onRefresh={refreshState}
           />
         </div>

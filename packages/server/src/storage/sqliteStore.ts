@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import type {
   AlertNotice,
   AppSettings,
+  CoTravelerPlace,
   Fleet,
   RadioKind,
   Sighting,
@@ -169,6 +170,17 @@ export class SqliteStore {
         seen_at INTEGER NOT NULL,
         PRIMARY KEY (device_key, place_key)
       );
+
+      CREATE TABLE IF NOT EXISTS place_visits (
+        device_key TEXT NOT NULL,
+        place_key TEXT NOT NULL,
+        label TEXT,
+        lat REAL NOT NULL,
+        lon REAL NOT NULL,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        PRIMARY KEY (device_key, place_key)
+      );
     `);
   }
 
@@ -268,6 +280,93 @@ export class SqliteStore {
       .prepare('SELECT COUNT(*) as cnt FROM place_sightings WHERE device_key = ?')
       .get(deviceKey) as { cnt: number };
     return row.cnt;
+  }
+
+  recordPlaceVisit(
+    deviceKey: string,
+    lat: number,
+    lon: number,
+    label?: string | null,
+    now = Date.now(),
+  ): CoTravelerPlace[] {
+    // Quantize to ~250m grid cells so small GPS drift stays in one place bucket
+    const qLat = Math.round(lat * 400) / 400;
+    const qLon = Math.round(lon * 400) / 400;
+    const placeKey = `${qLat.toFixed(4)},${qLon.toFixed(4)}`;
+
+    this.db
+      .prepare(
+        `INSERT INTO place_visits (device_key, place_key, label, lat, lon, first_seen, last_seen)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(device_key, place_key) DO UPDATE SET
+           label = COALESCE(excluded.label, place_visits.label),
+           last_seen = excluded.last_seen`,
+      )
+      .run(deviceKey, placeKey, label ?? null, lat, lon, now, now);
+
+    return this.getDevicePlaces(deviceKey);
+  }
+
+  getDevicePlaces(deviceKey: string): CoTravelerPlace[] {
+    const rows = this.db
+      .prepare(
+        `SELECT place_key, label, lat, lon, last_seen
+         FROM place_visits
+         WHERE device_key = ?
+         ORDER BY last_seen DESC`,
+      )
+      .all(deviceKey) as Array<{
+      place_key: string;
+      label: string | null;
+      lat: number;
+      lon: number;
+      last_seen: number;
+    }>;
+    return rows.map((r) => ({
+      placeKey: r.place_key,
+      label: r.label ?? undefined,
+      lat: r.lat,
+      lon: r.lon,
+      seenAt: r.last_seen,
+    }));
+  }
+
+  getMultiPlaceDevices(minPlaces = 2, maxAgeMs = 7 * 86_400_000, now = Date.now()): Map<string, CoTravelerPlace[]> {
+    const cutoff = now - maxAgeMs;
+    const rows = this.db
+      .prepare(
+        `SELECT pv.device_key, pv.place_key, pv.label, pv.lat, pv.lon, pv.last_seen
+         FROM place_visits pv
+         WHERE pv.last_seen >= ?
+           AND pv.device_key IN (
+             SELECT device_key FROM place_visits
+             WHERE last_seen >= ?
+             GROUP BY device_key
+             HAVING COUNT(*) >= ?
+           )
+         ORDER BY pv.last_seen DESC`,
+      )
+      .all(cutoff, cutoff, minPlaces) as Array<{
+      device_key: string;
+      place_key: string;
+      label: string | null;
+      lat: number;
+      lon: number;
+      last_seen: number;
+    }>;
+    const out = new Map<string, CoTravelerPlace[]>();
+    for (const r of rows) {
+      const list = out.get(r.device_key) ?? [];
+      list.push({
+        placeKey: r.place_key,
+        label: r.label ?? undefined,
+        lat: r.lat,
+        lon: r.lon,
+        seenAt: r.last_seen,
+      });
+      out.set(r.device_key, list);
+    }
+    return out;
   }
 
   createSit(

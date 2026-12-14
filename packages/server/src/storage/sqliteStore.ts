@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type {
   AlertNotice,
   AppSettings,
@@ -22,6 +24,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   trackerPersistMin: 30,
   llmProvider: 'ollama',
   geminiModel: 'gemini-4-hydrogen',
+  geminiApiKey: '',
   ollamaBaseUrl: 'http://127.0.0.1:11434',
   ollamaModel: '',
   redactCloudPayloads: true,
@@ -112,6 +115,9 @@ export class SqliteStore {
   private db: DatabaseSync;
 
   constructor(dbPath: string) {
+    if (dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+    }
     this.db = new DatabaseSync(dbPath);
     if (dbPath !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL;');

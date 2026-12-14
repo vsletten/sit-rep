@@ -282,3 +282,45 @@ describe('SitRepEngine & AnalystService', () => {
     expect(snap.networkIntegrity?.status).toBe('alert');
   });
 });
+
+describe('Standalone Desktop Server Mode', () => {
+  it('supports isolated writable dataDir and automatic port fallback', async () => {
+    const os = await import('node:os');
+    const fs = await import('node:fs');
+    const { createSitRepServer } = await import('../src/index.ts');
+
+    const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sitrep-desktop-test-'));
+    let srv1: Awaited<ReturnType<typeof createSitRepServer>> | null = null;
+    let srv2: Awaited<ReturnType<typeof createSitRepServer>> | null = null;
+
+    try {
+      srv1 = await createSitRepServer({
+        port: 0,
+        dataDir: tmpDataDir,
+        assetsDir: ASSETS_DIR,
+        enableHostProbes: false,
+        enableSimulation: false,
+      });
+      srv2 = await createSitRepServer({
+        port: srv1.port,
+        allowPortFallback: true,
+        dbPath: ':memory:',
+        assetsDir: ASSETS_DIR,
+        enableHostProbes: false,
+        enableSimulation: false,
+      });
+
+      expect(srv1.port).toBeGreaterThan(0);
+      expect(srv2.port).toBeGreaterThan(0);
+      expect(srv2.port).not.toBe(srv1.port);
+      expect(fs.existsSync(path.join(tmpDataDir, 'sitrep.db'))).toBe(true);
+
+      const created = srv1.engine.snapshotCurrentWindowAsSit('Desktop Debrief');
+      expect(srv1.store.exportSitMarkdown(created.id)).toContain('Desktop Debrief');
+    } finally {
+      await srv2?.close();
+      await srv1?.close();
+      fs.rmSync(tmpDataDir, { recursive: true, force: true });
+    }
+  });
+});

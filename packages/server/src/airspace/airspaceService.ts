@@ -201,9 +201,14 @@ export class AirspaceService {
   private alertDbLoaded = false;
   private alertDbLoading = false;
   private alertDbPath: string | null;
+  private alertDbWritePath: string | null;
 
-  constructor(assetsDir?: string) {
-    this.alertDbPath = assetsDir ? path.join(assetsDir, 'plane-alert-db.csv') : null;
+  constructor(assetsDir?: string, dataDir?: string) {
+    const bundledPath = assetsDir ? path.join(assetsDir, 'plane-alert-db.csv') : null;
+    const userPath = dataDir ? path.join(dataDir, 'plane-alert-db.csv') : null;
+    this.alertDbPath =
+      userPath && fs.existsSync(userPath) ? userPath : bundledPath;
+    this.alertDbWritePath = userPath ?? bundledPath;
     if (this.alertDbPath && fs.existsSync(this.alertDbPath)) {
       try {
         this.alertDb = parsePlaneAlertCsv(fs.readFileSync(this.alertDbPath, 'utf8'));
@@ -228,11 +233,12 @@ export class AirspaceService {
         if (parsed.size > 0) {
           this.alertDb = parsed;
           this.alertDbLoaded = true;
-          if (this.alertDbPath) {
+          if (this.alertDbWritePath) {
             try {
-              fs.writeFileSync(this.alertDbPath, text, 'utf8');
+              fs.mkdirSync(path.dirname(this.alertDbWritePath), { recursive: true });
+              fs.writeFileSync(this.alertDbWritePath, text, 'utf8');
             } catch {
-              // Non-fatal if assets dir is read-only
+              // Non-fatal if target dir is read-only
             }
           }
         }

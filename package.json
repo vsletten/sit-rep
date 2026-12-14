@@ -13,6 +13,8 @@
     "dev:web": "vite --config packages/web/vite.config.ts",
     "build:web": "vite build --config packages/web/vite.config.ts",
     "build:sensor": "bash sensors/macos-sensor/build-app.sh",
+    "build:app": "bash scripts/build-macos-app.sh",
+    "install:app": "bash scripts/install-macos-app.sh",
     "start": "bash scripts/start-sitrep.sh",
     "typecheck": "tsc -p packages/shared/tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json --noEmit && tsc -p packages/web/tsconfig.json --noEmit",
     "test": "vitest run"

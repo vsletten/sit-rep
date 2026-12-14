@@ -137,7 +137,17 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
                   <div>
                     <div className="font-semibold text-zinc-100">Data Source Mode</div>
                     <div className="text-[11px] text-zinc-400">
-                      Turn off Simulation once <code>SitRepSensor.app</code> is running in your menu bar.
+                      {typeof window !== 'undefined' &&
+                      (window as unknown as { __SITREP_DESKTOP__?: boolean }).__SITREP_DESKTOP__ ? (
+                        <>
+                          Built-in macOS <code>CoreWLAN</code>, <code>CoreBluetooth</code> &amp; Bonjour
+                          sensors run automatically in <code>SIT-REP.app</code>.
+                        </>
+                      ) : (
+                        <>
+                          Turn off Simulation once <code>SitRepSensor.app</code> is running in your menu bar.
+                        </>
+                      )}
                     </div>
                   </div>
                   <button
@@ -443,6 +453,18 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
                       <option value="gemini-4-carbon">gemini-4-carbon</option>
                       <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
                     </select>
+                  </div>
+                  <div>
+                    <label className="block text-zinc-400 mb-1">
+                      Gemini API Key (Optional if <code>GEMINI_API_KEY</code> is set)
+                    </label>
+                    <input
+                      type="password"
+                      value={snapshot.settings.geminiApiKey ?? ''}
+                      onChange={(e) => patchSettings({ geminiApiKey: e.target.value })}
+                      placeholder="Paste Gemini API key for standalone app mode…"
+                      className="w-full px-3 py-1.5 rounded-xl bg-zinc-900 border border-white/10 text-zinc-100 font-mono"
+                    />
                   </div>
                   <label className="flex items-center gap-2 p-3 rounded-xl bg-zinc-900/70 border border-white/10 cursor-pointer">
                     <input

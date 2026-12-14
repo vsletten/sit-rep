@@ -1,7 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { FixedSensorKind, Fleet, SensorEvent } from '@sit-rep/shared';
@@ -18,8 +18,35 @@ import { auditCleanRoutes, computePointExposure } from './lookup/exposureService
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
-const ASSETS_DIR = path.join(REPO_ROOT, 'assets');
-const WEB_DIST_DIR = path.join(REPO_ROOT, 'packages/web/dist');
+const ASSETS_DIR = process.env.SITREP_ASSETS_DIR
+  ? path.resolve(process.env.SITREP_ASSETS_DIR)
+  : path.join(REPO_ROOT, 'assets');
+const WEB_DIST_DIR = process.env.SITREP_WEB_DIST_DIR
+  ? path.resolve(process.env.SITREP_WEB_DIST_DIR)
+  : path.join(REPO_ROOT, 'packages/web/dist');
+const DATA_DIR = process.env.SITREP_DATA_DIR
+  ? path.resolve(process.env.SITREP_DATA_DIR)
+  : null;
+const PCAP_WORKER_PATH = process.env.SITREP_PCAP_WORKER_PATH
+  ? path.resolve(process.env.SITREP_PCAP_WORKER_PATH)
+  : path.join(REPO_ROOT, 'sensors/pcap-worker/pcap-worker.mjs');
+
+const STATIC_MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+};
 
 export interface StartedServer {
   port: number;
@@ -57,21 +84,39 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
 export async function createSitRepServer(opts: {
   port?: number;
   dbPath?: string;
+  assetsDir?: string;
+  dataDir?: string | null;
+  webDistDir?: string;
+  allowPortFallback?: boolean;
   enableHostProbes?: boolean;
   enableSimulation?: boolean;
 } = {}): Promise<StartedServer> {
-  const dbPath = opts.dbPath ?? path.join(REPO_ROOT, 'sitrep.db');
+  const assetsDir = opts.assetsDir ?? ASSETS_DIR;
+  const dataDir = opts.dataDir !== undefined ? opts.dataDir : DATA_DIR;
+  const webDistDir = opts.webDistDir ?? WEB_DIST_DIR;
+  if (dataDir) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+  const dbPath =
+    opts.dbPath ??
+    (process.env.SITREP_DB_PATH
+      ? path.resolve(process.env.SITREP_DB_PATH)
+      : dataDir
+        ? path.join(dataDir, 'sitrep.db')
+        : path.join(REPO_ROOT, 'sitrep.db'));
   const store = new SqliteStore(dbPath);
   const engine = new SitRepEngine({
     store,
-    assetsDir: ASSETS_DIR,
+    assetsDir,
+    dataDir: dataDir ?? undefined,
     enableHostProbes: opts.enableHostProbes,
     enableSimulation: opts.enableSimulation,
   });
   const incidentsService = new IncidentsService();
   const trafficCamerasService = new TrafficCamerasService();
-  const airspaceService = new AirspaceService(ASSETS_DIR);
+  const airspaceService = new AirspaceService(assetsDir, dataDir ?? undefined);
   const analyst = new AnalystService(engine, store, incidentsService);
+  let boundPort = opts.port ?? Number(process.env.PORT ?? 4310);
 
   const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
@@ -488,21 +533,35 @@ export async function createSitRepServer(opts: {
 
       if (req.method === 'GET' && p.startsWith('/api/sits/export/')) {
         const sitId = p.replace('/api/sits/export/', '');
+        const safeId = sitId.replace(/[^a-zA-Z0-9_-]/g, '') || 'sitrep';
         const format = url.searchParams.get('format') ?? 'md';
         if (format === 'csv') {
           res.writeHead(200, {
             'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': `attachment; filename="${safeId}.csv"`,
             'Access-Control-Allow-Origin': '*',
           });
           res.end(store.exportSitCsv(sitId));
         } else if (format === 'json') {
-          sendJson(res, 200, {
-            sit: store.getSitSummary(sitId),
-            sightings: store.getSitSightings(sitId),
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Disposition': `attachment; filename="${safeId}.json"`,
+            'Access-Control-Allow-Origin': '*',
           });
+          res.end(
+            JSON.stringify(
+              {
+                sit: store.getSitSummary(sitId),
+                sightings: store.getSitSightings(sitId),
+              },
+              null,
+              2,
+            ),
+          );
         } else {
           res.writeHead(200, {
             'Content-Type': 'text/markdown; charset=utf-8',
+            'Content-Disposition': `attachment; filename="${safeId}.md"`,
             'Access-Control-Allow-Origin': '*',
           });
           res.end(store.exportSitMarkdown(sitId));
@@ -512,9 +571,11 @@ export async function createSitRepServer(opts: {
 
       if (req.method === 'POST' && p === '/api/pcap/sweep') {
         const body = await readJsonBody(req);
-        const iface = typeof body.iface === 'string' ? body.iface : 'en0';
-        const durationSec = Number(body.durationSec ?? 12);
-        const workerPath = path.join(REPO_ROOT, 'sensors/pcap-worker/pcap-worker.mjs');
+        const rawIface = typeof body.iface === 'string' ? body.iface.trim() : 'en0';
+        const iface = /^[a-zA-Z0-9]{2,12}$/.test(rawIface) ? rawIface : 'en0';
+        const durationSec = Math.max(3, Math.min(60, Math.round(Number(body.durationSec ?? 12))));
+        const workerPath = PCAP_WORKER_PATH;
+        const ingestUrl = `http://127.0.0.1:${boundPort}/api/ingest`;
 
         if (engine.getSettings().simulationMode || !fs.existsSync(workerPath)) {
           engine.triggerSimulatedSweep();
@@ -522,11 +583,40 @@ export async function createSitRepServer(opts: {
           return;
         }
 
-        const child = spawn(
-          process.execPath,
-          [workerPath, '--mode', 'sweep', '--iface', iface, '--duration', String(durationSec)],
-          { detached: true, stdio: 'ignore' },
-        );
+        let hasBpfRead = false;
+        try {
+          fs.accessSync('/dev/bpf0', fs.constants.R_OK);
+          hasBpfRead = true;
+        } catch {
+          hasBpfRead = false;
+        }
+
+        const workerArgs = [
+          workerPath,
+          '--mode',
+          'sweep',
+          '--iface',
+          iface,
+          '--duration',
+          String(durationSec),
+          '--server',
+          ingestUrl,
+        ];
+
+        if (!hasBpfRead && process.env.SITREP_DESKTOP === '1' && process.platform === 'darwin') {
+          const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+          const shellCmd = [process.execPath, ...workerArgs].map(shQuote).join(' ');
+          const appleScript = `do shell script ${JSON.stringify(shellCmd)} with administrator privileges`;
+          const child = spawn('/usr/bin/osascript', ['-e', appleScript], {
+            detached: true,
+            stdio: 'ignore',
+          });
+          child.unref();
+          sendJson(res, 200, { mode: 'pcap_elevated', iface, durationSec });
+          return;
+        }
+
+        const child = spawn(process.execPath, workerArgs, { detached: true, stdio: 'ignore' });
         child.unref();
         sendJson(res, 200, { mode: 'pcap', iface, durationSec });
         return;
@@ -584,22 +674,15 @@ export async function createSitRepServer(opts: {
       }
 
       // Serve built frontend if available
-      if (fs.existsSync(WEB_DIST_DIR)) {
+      if (fs.existsSync(webDistDir)) {
         const rel = p === '/' ? 'index.html' : p.slice(1);
-        const candidate = path.resolve(WEB_DIST_DIR, rel);
+        const candidate = path.resolve(webDistDir, rel);
         const target =
-          candidate.startsWith(WEB_DIST_DIR) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()
+          candidate.startsWith(webDistDir) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()
             ? candidate
-            : path.join(WEB_DIST_DIR, 'index.html');
-        const ext = path.extname(target);
-        const mime =
-          ext === '.html'
-            ? 'text/html'
-            : ext === '.js'
-              ? 'application/javascript'
-              : ext === '.css'
-                ? 'text/css'
-                : 'application/octet-stream';
+            : path.join(webDistDir, 'index.html');
+        const ext = path.extname(target).toLowerCase();
+        const mime = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
         res.writeHead(200, { 'Content-Type': mime });
         res.end(fs.readFileSync(target));
         return;
@@ -655,11 +738,38 @@ export async function createSitRepServer(opts: {
   });
 
   const targetPort = opts.port ?? Number(process.env.PORT ?? 4310);
-  await new Promise<void>((resolve) => {
-    server.listen(targetPort, '127.0.0.1', () => resolve());
-  });
+  const allowFallback =
+    opts.allowPortFallback ?? process.env.SITREP_ALLOW_PORT_FALLBACK === '1';
+
+  const listenOn = (portToTry: number) =>
+    new Promise<void>((resolve, reject) => {
+      const onError = (err: NodeJS.ErrnoException) => {
+        server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.off('error', onError);
+        resolve();
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(portToTry, '127.0.0.1');
+    });
+
+  try {
+    await listenOn(targetPort);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (allowFallback && code === 'EADDRINUSE' && targetPort !== 0) {
+      await listenOn(0);
+    } else {
+      throw err;
+    }
+  }
+
   const addr = server.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : targetPort;
+  boundPort = actualPort;
 
   return {
     port: actualPort,
@@ -676,8 +786,37 @@ export async function createSitRepServer(opts: {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const isDirectEntry =
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isDirectEntry) {
   createSitRepServer().then((srv) => {
+    console.log(`[sit-rep] LISTENING http://127.0.0.1:${srv.port}`);
     console.log(`[sit-rep] Tactical server listening on http://127.0.0.1:${srv.port}`);
+
+    let shuttingDown = false;
+    const shutdown = async () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      await srv.close().catch(() => undefined);
+      process.exit(0);
+    };
+
+    process.on('SIGTERM', () => void shutdown());
+    process.on('SIGINT', () => void shutdown());
+
+    const parentPid = Number(process.env.SITREP_PARENT_PID ?? 0);
+    if (Number.isInteger(parentPid) && parentPid > 1) {
+      const watchdog = setInterval(() => {
+        try {
+          process.kill(parentPid, 0);
+        } catch {
+          clearInterval(watchdog);
+          void shutdown();
+        }
+      }, 2500);
+      watchdog.unref();
+    }
   });
 }

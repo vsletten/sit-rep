@@ -426,6 +426,7 @@ export interface AppSettings {
   trackerPersistMin: number;
   llmProvider: LlmProviderId;
   geminiModel: string;
+  geminiApiKey?: string;
   ollamaBaseUrl: string;
   ollamaModel: string;
   redactCloudPayloads: boolean;

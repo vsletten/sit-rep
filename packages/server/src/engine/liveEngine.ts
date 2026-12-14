@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import dgram from 'node:dgram';
 import type {
@@ -35,6 +36,7 @@ import { probeMacLocalLan } from './macHostProbes.ts';
 export interface EngineOptions {
   store: SqliteStore;
   assetsDir: string;
+  dataDir?: string;
   enableHostProbes?: boolean;
   enableSimulation?: boolean;
 }
@@ -60,6 +62,7 @@ export class SitRepEngine {
   private operatorLocation: LiveStateSnapshot['operatorLocation'] = null;
   private hasRealLocation = false;
   private assetsDir: string;
+  private dataDir: string | null;
   private connectedWifi: LiveStateSnapshot['connectedWifi'] = null;
   private settings: AppSettings;
   private listeners = new Set<(snap: LiveStateSnapshot) => void>();
@@ -74,10 +77,16 @@ export class SitRepEngine {
     }
 
     this.assetsDir = opts.assetsDir;
+    this.dataDir = opts.dataDir ?? null;
     this.radioDb = RadioDb.fromFile(path.join(opts.assetsDir, 'radiodb.bin'));
+    const userPlatesPath = this.dataDir ? path.join(this.dataDir, 'plate-readers.geojson.gz') : null;
+    const platesPath =
+      userPlatesPath && fs.existsSync(userPlatesPath)
+        ? userPlatesPath
+        : path.join(opts.assetsDir, 'plate-readers.geojson.gz');
     this.sensorsGeo = SensorsGeoIndex.fromGzipFile(
       path.join(opts.assetsDir, 'fieldwatch-sensors.geojson.gz'),
-      path.join(opts.assetsDir, 'plate-readers.geojson.gz'),
+      platesPath,
     );
     this.signatures = SignatureEngine.fromRsiFile(
       path.join(opts.assetsDir, 'fieldwatch-signatures.rsi'),
@@ -134,9 +143,20 @@ export class SitRepEngine {
   }
 
   private initSensorHealth(): void {
+    const isDesktop = process.env.SITREP_DESKTOP === '1';
     const defs: Array<[SensorSourceId, string, SensorHealth['status'], string]> = [
-      ['corewlan', 'CoreWLAN Wi-Fi', 'standby', 'Start SitRepSensor.app for live AP & SNR scans'],
-      ['corebluetooth', 'CoreBluetooth LE', 'standby', 'Start SitRepSensor.app for BLE advertisements'],
+      [
+        'corewlan',
+        'CoreWLAN Wi-Fi',
+        'standby',
+        isDesktop ? 'Awaiting initial CoreWLAN scan' : 'Start SitRepSensor.app for live AP & SNR scans',
+      ],
+      [
+        'corebluetooth',
+        'CoreBluetooth LE',
+        'standby',
+        isDesktop ? 'Awaiting nearby BLE advertisements' : 'Start SitRepSensor.app for BLE advertisements',
+      ],
       ['lan_probe', 'LAN ARP / Bonjour', 'standby', 'Waiting for first ARP / mDNS snapshot'],
       ['pcap_80211', 'pcap 802.11 Sweep', 'standby', 'Ready for on-demand Deep Sweep or BPF worker'],
       ['corelocation', 'CoreLocation Fix', 'standby', 'Awaiting macOS Location Services fix'],
@@ -354,7 +374,9 @@ export class SitRepEngine {
   }
 
   async downloadPlateReaders() {
-    const dest = path.join(this.assetsDir, 'plate-readers.geojson.gz');
+    const targetDir = this.dataDir ?? this.assetsDir;
+    fs.mkdirSync(targetDir, { recursive: true });
+    const dest = path.join(targetDir, 'plate-readers.geojson.gz');
     const stats = await this.sensorsGeo.downloadPlateReaders(dest);
     this.notifyListeners();
     return stats;
@@ -393,7 +415,9 @@ export class SitRepEngine {
             event.source ?? 'corewlan',
             now,
             'permission_needed',
-            'Grant Location Services to SitRepSensor.app so macOS reveals SSID/BSSID',
+            process.env.SITREP_DESKTOP === '1'
+              ? 'Grant Location Services to SIT-REP in System Settings so macOS reveals Wi-Fi SSID/BSSID'
+              : 'Grant Location Services to SitRepSensor.app so macOS reveals SSID/BSSID',
           );
           break;
         }

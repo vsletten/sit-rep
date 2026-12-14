@@ -21,6 +21,22 @@
 
 ## Quick Start
 
+### Standalone macOS Desktop App (`SIT-REP.app`)
+
+Build a self-contained macOS `.app` bundle (with native `WKWebView` window, custom Retina icon, menu bar monitor, embedded Node runtime + offline databases, and built-in `CoreWLAN` / `CoreBluetooth` / `CoreLocation` / Bonjour sensors) and install it into `/Applications`:
+
+```bash
+# Build dist/SIT-REP.app and install to /Applications/SIT-REP.app
+npm run install:app
+
+# Launch like any regular macOS app (or open from Finder / Dock / Spotlight)
+open /Applications/SIT-REP.app
+```
+
+User data (Sits, Baselines, Trusted Wi-Fi profiles, Device Annotations, and logs) persists in `~/Library/Application Support/SIT-REP/`.
+
+### Browser + CLI Mode
+
 ```bash
 # One-command build & launch (starts SitRepSensor.app + http://127.0.0.1:4310)
 bash scripts/start-sitrep.sh

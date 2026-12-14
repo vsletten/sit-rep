@@ -304,14 +304,15 @@ export class AnalystService {
     const redacted = this.shouldRedact();
 
     if (settings.llmProvider === 'gemini') {
-      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+      const apiKey =
+        settings.geminiApiKey?.trim() || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
       if (!apiKey) {
         return {
           provider: `gemini (${settings.geminiModel} · offline fallback)`,
           redacted,
           usedFallback: true,
           text:
-            `> **Note:** \`GEMINI_API_KEY\` is not set in the server environment. Showing deterministic onboard brief below (or switch provider to **Ollama Local**).\n\n` +
+            `> **Note:** No Gemini API key is configured. Paste one under **Controls → AI → Gemini API**, set \`GEMINI_API_KEY\`, or switch provider to **Ollama Local**. Showing deterministic onboard brief below.\n\n` +
             fallbackBuilder(),
         };
       }

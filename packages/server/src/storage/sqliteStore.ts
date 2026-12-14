@@ -16,7 +16,6 @@ import type {
 import { isRandomizedMac } from '../lookup/radioDb.ts';
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  simulationMode: true,
   staleAfterSec: 90,
   dronePerimeterM: 500,
   droneSwarmCount: 3,
@@ -188,6 +187,36 @@ export class SqliteStore {
         PRIMARY KEY (device_key, place_key)
       );
     `);
+    this.purgeLegacySimulatedArtifacts();
+  }
+
+  private purgeLegacySimulatedArtifacts(): void {
+    const legacySimKeys = [
+      'WIFI:78:45:58:10:20:30',
+      'WIFI:78:45:58:10:20:31',
+      'WIFI:EC:71:DB:44:5A:91',
+      'WIFI:AC:CC:8E:88:12:04',
+      'WIFI:60:60:1F:AA:10:02',
+      'WIFI:00:13:37:A8:11:09',
+      'BLE:9F2A71E0-1122-4821-88AA-001122334401',
+      'BLE:80:E1:26:41:99:02',
+      'BLE:4A10BC22-5544-4A12-9012-998877665502',
+      'BLE:2C99E100-7788-4F10-AABB-112233445503',
+      'BLE:60:60:1F:DD:EE:01',
+      'LAN:78:45:58:10:20:30',
+      'LAN:AC:CC:8E:12:34:56',
+      'LAN:B8:27:EB:44:10:99',
+      'PROBE:DA:A1:19:82:10:04',
+      'PROBE:E2:44:91:09:3B:12',
+      'PROBE:AC:CC:8E:88:12:09',
+    ];
+    this.db.exec(`DELETE FROM place_visits WHERE label LIKE '%(Simulated)%';`);
+    const delVisit = this.db.prepare('DELETE FROM place_visits WHERE device_key = ?');
+    const delSighting = this.db.prepare('DELETE FROM place_sightings WHERE device_key = ?');
+    for (const key of legacySimKeys) {
+      delVisit.run(key);
+      delSighting.run(key);
+    }
   }
 
   getSettings(): AppSettings {
@@ -196,7 +225,9 @@ export class SqliteStore {
       | undefined;
     if (!row) return { ...DEFAULT_SETTINGS };
     try {
-      return { ...DEFAULT_SETTINGS, ...(JSON.parse(row.json) as Partial<AppSettings>) };
+      const parsed = JSON.parse(row.json) as Partial<AppSettings> & { simulationMode?: unknown };
+      delete parsed.simulationMode;
+      return { ...DEFAULT_SETTINGS, ...parsed };
     } catch {
       return { ...DEFAULT_SETTINGS };
     }

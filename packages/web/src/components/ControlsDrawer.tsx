@@ -132,37 +132,6 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {tab === 'sensors' && (
             <>
-              <div className="p-3.5 rounded-xl bg-zinc-900/70 border border-white/10 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="font-semibold text-zinc-100">Data Source Mode</div>
-                    <div className="text-[11px] text-zinc-400">
-                      {typeof window !== 'undefined' &&
-                      (window as unknown as { __SITREP_DESKTOP__?: boolean }).__SITREP_DESKTOP__ ? (
-                        <>
-                          Built-in macOS <code>CoreWLAN</code>, <code>CoreBluetooth</code> &amp; Bonjour
-                          sensors run automatically in <code>SIT-REP.app</code>.
-                        </>
-                      ) : (
-                        <>
-                          Turn off Simulation once <code>SitRepSensor.app</code> is running in your menu bar.
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => patchSettings({ simulationMode: !snapshot.settings.simulationMode })}
-                    className={`px-3 py-1.5 rounded-lg font-medium border ${
-                      snapshot.settings.simulationMode
-                        ? 'bg-sky-500/15 border-sky-400/50 text-sky-300'
-                        : 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
-                    }`}
-                  >
-                    {snapshot.settings.simulationMode ? 'Sim + Host' : 'Native Only'}
-                  </button>
-                </div>
-              </div>
-
               <div className="p-3.5 rounded-xl bg-rose-500/8 border border-rose-500/30 space-y-2">
                 <div className="font-semibold text-rose-300 flex items-center gap-1.5">
                   <MapPin className="w-4 h-4" /> Mapped Cameras & Plate Readers (ALPR)

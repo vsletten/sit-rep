@@ -113,7 +113,6 @@ describe('SitRepEngine & AnalystService', () => {
       store,
       assetsDir: ASSETS_DIR,
       enableHostProbes: false,
-      enableSimulation: false,
     });
 
     const t0 = 1_700_000_000_000;
@@ -223,7 +222,6 @@ describe('SitRepEngine & AnalystService', () => {
       store,
       assetsDir: ASSETS_DIR,
       enableHostProbes: false,
-      enableSimulation: false,
     });
 
     const t0 = 1_700_100_000_000;
@@ -299,7 +297,6 @@ describe('Standalone Desktop Server Mode', () => {
         dataDir: tmpDataDir,
         assetsDir: ASSETS_DIR,
         enableHostProbes: false,
-        enableSimulation: false,
       });
       srv2 = await createSitRepServer({
         port: srv1.port,
@@ -307,7 +304,6 @@ describe('Standalone Desktop Server Mode', () => {
         dbPath: ':memory:',
         assetsDir: ASSETS_DIR,
         enableHostProbes: false,
-        enableSimulation: false,
       });
 
       expect(srv1.port).toBeGreaterThan(0);
@@ -336,5 +332,42 @@ describe('Standalone Desktop Server Mode', () => {
       'phonon:latest',
     );
     expect(candidates).toEqual(['llama3.2:latest', 'qwen2.5:7b']);
+  });
+
+  it('starts with zero simulated sightings and purges legacy simulated place_visits on startup', async () => {
+    const os = await import('node:os');
+    const fs = await import('node:fs');
+    const { DatabaseSync } = await import('node:sqlite');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sitrep-nosim-'));
+    const dbFile = path.join(tmpDir, 'sitrep.db');
+
+    try {
+      const seedStore = new SqliteStore(dbFile);
+      seedStore.recordPlaceVisit(
+        'BLE:REAL-APPLE-DEVICE',
+        37.7749,
+        -122.4194,
+        'Market St · Desk Baseline (Simulated)',
+      );
+      seedStore.recordPlaceVisit('BLE:REAL-APPLE-DEVICE', 47.6101, -122.2015, 'Bellevue');
+      seedStore.recordPlaceVisit('BLE:80:E1:26:41:99:02', 47.6101, -122.2015, 'Bellevue');
+
+      // Re-opening SqliteStore runs migrate() -> purgeLegacySimulatedArtifacts()
+      const reopened = new SqliteStore(dbFile);
+      expect(reopened.getDevicePlaces('BLE:80:E1:26:41:99:02')).toHaveLength(0);
+      expect(reopened.getDevicePlaces('BLE:REAL-APPLE-DEVICE')).toHaveLength(1);
+      expect(reopened.getMultiPlaceDevices(2).size).toBe(0);
+
+      const engine = new SitRepEngine({
+        store: reopened,
+        assetsDir: ASSETS_DIR,
+        enableHostProbes: false,
+      });
+      expect(engine.getSnapshot().sightings).toHaveLength(0);
+    } finally {
+      const _ = DatabaseSync;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

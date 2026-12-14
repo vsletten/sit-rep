@@ -213,7 +213,6 @@ export type SensorSourceId =
   | 'lan_probe'
   | 'pcap_80211'
   | 'corelocation'
-  | 'simulation'
   | 'radio_audio';
 
 export type SensorStatusKind =
@@ -418,7 +417,6 @@ export interface FilterQuery {
 export type LlmProviderId = 'ollama' | 'gemini';
 
 export interface AppSettings {
-  simulationMode: boolean;
   staleAfterSec: number;
   dronePerimeterM: number;
   droneSwarmCount: number;

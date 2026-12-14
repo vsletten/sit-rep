@@ -52,9 +52,8 @@ npm run dev:web
 
 ### Granting macOS Sensor Permissions
 
-1. When `SitRepSensor.app` launches in your menu bar (`📡 SIT-REP`), macOS prompts for **Bluetooth** and **Location Services**.
-2. Approve **Location Services** in *System Settings → Privacy & Security → Location Services → SitRepSensor* so `CoreWLAN` exposes real Wi-Fi SSIDs and BSSIDs.
-3. Toggle **Feed: Sim + Host** → **Feed: Native Only** in the top bar once `SitRepSensor.app` is online.
+1. When `SIT-REP.app` (or `SitRepSensor.app` in CLI mode) launches, macOS prompts for **Bluetooth**, **Local Network**, and **Location Services**.
+2. Approve **Location Services** in *System Settings → Privacy & Security → Location Services → SIT-REP* so `CoreWLAN` exposes real Wi-Fi SSIDs and BSSIDs.
 
 ### Optional: Elevated 802.11 Monitor Sweep / ARP Watch
 

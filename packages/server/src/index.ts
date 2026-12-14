@@ -89,7 +89,6 @@ export async function createSitRepServer(opts: {
   webDistDir?: string;
   allowPortFallback?: boolean;
   enableHostProbes?: boolean;
-  enableSimulation?: boolean;
 } = {}): Promise<StartedServer> {
   const assetsDir = opts.assetsDir ?? ASSETS_DIR;
   const dataDir = opts.dataDir !== undefined ? opts.dataDir : DATA_DIR;
@@ -110,7 +109,6 @@ export async function createSitRepServer(opts: {
     assetsDir,
     dataDir: dataDir ?? undefined,
     enableHostProbes: opts.enableHostProbes,
-    enableSimulation: opts.enableSimulation,
   });
   const incidentsService = new IncidentsService();
   const trafficCamerasService = new TrafficCamerasService();
@@ -577,9 +575,8 @@ export async function createSitRepServer(opts: {
         const workerPath = PCAP_WORKER_PATH;
         const ingestUrl = `http://127.0.0.1:${boundPort}/api/ingest`;
 
-        if (engine.getSettings().simulationMode || !fs.existsSync(workerPath)) {
-          engine.triggerSimulatedSweep();
-          sendJson(res, 200, { mode: 'simulated', message: 'Injected 802.11 sweep probe & station burst' });
+        if (!fs.existsSync(workerPath)) {
+          sendJson(res, 500, { error: 'pcap-worker.mjs not found' });
           return;
         }
 

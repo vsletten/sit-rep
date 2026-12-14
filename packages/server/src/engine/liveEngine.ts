@@ -30,7 +30,6 @@ import { TrackerAndDroneWatcher } from '../watchers/trackerAndDroneWatch.ts';
 import { CoTravelerWatcher } from '../watchers/coTravelerWatcher.ts';
 import { NetworkIntegrityWatcher } from '../watchers/networkIntegrityWatcher.ts';
 import { formatCotXml, type SqliteStore } from '../storage/sqliteStore.ts';
-import { SimulationFeed } from './simulationFeed.ts';
 import { probeMacLocalLan } from './macHostProbes.ts';
 
 export interface EngineOptions {
@@ -38,7 +37,6 @@ export interface EngineOptions {
   assetsDir: string;
   dataDir?: string;
   enableHostProbes?: boolean;
-  enableSimulation?: boolean;
 }
 
 export class SitRepEngine {
@@ -51,7 +49,6 @@ export class SitRepEngine {
   readonly trackerDroneWatcher = new TrackerAndDroneWatcher();
   readonly coTravelerWatcher = new CoTravelerWatcher();
   readonly networkIntegrityWatcher = new NetworkIntegrityWatcher();
-  readonly simulation = new SimulationFeed();
 
   private sightings = new Map<string, Sighting>();
   private alerts = new Map<string, AlertNotice>();
@@ -60,7 +57,6 @@ export class SitRepEngine {
   private coTravelers: CoTravelerFinding[] = [];
   private activeSitId: string | null = null;
   private operatorLocation: LiveStateSnapshot['operatorLocation'] = null;
-  private hasRealLocation = false;
   private assetsDir: string;
   private dataDir: string | null;
   private connectedWifi: LiveStateSnapshot['connectedWifi'] = null;
@@ -72,9 +68,6 @@ export class SitRepEngine {
   constructor(opts: EngineOptions) {
     this.store = opts.store;
     this.settings = this.store.getSettings();
-    if (opts.enableSimulation === false) {
-      this.settings.simulationMode = false;
-    }
 
     this.assetsDir = opts.assetsDir;
     this.dataDir = opts.dataDir ?? null;
@@ -96,17 +89,7 @@ export class SitRepEngine {
 
     this.initSensorHealth();
 
-    if (this.settings.simulationMode && opts.enableSimulation !== false) {
-      this.runSimulationTick();
-    }
-
     if (opts.enableHostProbes !== false) {
-      const simTimer = setInterval(() => {
-        if (this.settings.simulationMode) {
-          this.runSimulationTick();
-          this.notifyListeners();
-        }
-      }, 3000);
       const lanTimer = setInterval(async () => {
         const lanEv = await probeMacLocalLan();
         if (lanEv) {
@@ -117,7 +100,7 @@ export class SitRepEngine {
       const netIntegrityTimer = setInterval(() => {
         void this.probeNetworkIntegrity();
       }, 60_000);
-      this.timers.push(simTimer, lanTimer, netIntegrityTimer);
+      this.timers.push(lanTimer, netIntegrityTimer);
       void probeMacLocalLan().then((ev) => {
         if (ev) this.ingest(ev);
       });
@@ -160,12 +143,6 @@ export class SitRepEngine {
       ['lan_probe', 'LAN ARP / Bonjour', 'standby', 'Waiting for first ARP / mDNS snapshot'],
       ['pcap_80211', 'pcap 802.11 Sweep', 'standby', 'Ready for on-demand Deep Sweep or BPF worker'],
       ['corelocation', 'CoreLocation Fix', 'standby', 'Awaiting macOS Location Services fix'],
-      [
-        'simulation',
-        'Simulation Feed',
-        this.settings.simulationMode ? 'online' : 'offline',
-        this.settings.simulationMode ? 'Generating synthetic RF + LAN sit' : 'Disabled',
-      ],
     ];
     for (const [id, label, status, detail] of defs) {
       this.sensors.set(id, { id, label, status, detail, lastHeartbeat: null, eventCount: 0 });
@@ -190,46 +167,14 @@ export class SitRepEngine {
     for (const fn of this.listeners) fn(snap);
   }
 
-  runSimulationTick(now = Date.now()): void {
-    for (const ev of this.simulation.nextBatch(now)) {
-      this.ingest(ev);
-    }
-  }
-
-  triggerSimulatedSweep(now = Date.now()): void {
-    for (const ev of this.simulation.buildSimulatedSweepBurst(now)) {
-      this.ingest(ev);
-    }
-    this.notifyListeners();
-  }
-
   getSettings(): AppSettings {
     return { ...this.settings };
   }
 
   updateSettings(patch: Partial<AppSettings>): AppSettings {
-    const prevSim = this.settings.simulationMode;
-    this.settings = this.store.saveSettings({ ...this.settings, ...patch });
-    if (prevSim && !this.settings.simulationMode) {
-      // Remove simulated-only sightings when turning off simulation mode
-      for (const [k, s] of this.sightings.entries()) {
-        if (s.subtitle.includes('(Sim)') || this.sensors.get('corewlan')?.eventCount === 0) {
-          this.sightings.delete(k);
-        }
-      }
-      const simSensor = this.sensors.get('simulation');
-      if (simSensor) {
-        simSensor.status = 'offline';
-        simSensor.detail = 'Disabled';
-      }
-    } else if (!prevSim && this.settings.simulationMode) {
-      const simSensor = this.sensors.get('simulation');
-      if (simSensor) {
-        simSensor.status = 'online';
-        simSensor.detail = 'Generating synthetic RF + LAN sit';
-      }
-      this.runSimulationTick();
-    }
+    const cleanPatch = { ...(patch as Partial<AppSettings> & { simulationMode?: unknown }) };
+    delete cleanPatch.simulationMode;
+    this.settings = this.store.saveSettings({ ...this.settings, ...cleanPatch });
     this.notifyListeners();
     return this.getSettings();
   }
@@ -388,12 +333,6 @@ export class SitRepEngine {
 
     switch (event.type) {
       case 'location_fix': {
-        if (event.source === 'simulation' && this.hasRealLocation) {
-          break;
-        }
-        if (event.source !== 'simulation') {
-          this.hasRealLocation = true;
-        }
         this.operatorLocation = {
           lat: event.lat,
           lon: event.lon,

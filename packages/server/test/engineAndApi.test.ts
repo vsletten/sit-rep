@@ -323,4 +323,18 @@ describe('Standalone Desktop Server Mode', () => {
       fs.rmSync(tmpDataDir, { recursive: true, force: true });
     }
   });
+
+  it('skips non-chat Ollama models like phonon and embedding models when selecting a chat model', async () => {
+    const { orderOllamaChatCandidates } = await import('../src/llm/analyst.ts');
+    const candidates = orderOllamaChatCandidates(
+      [
+        { name: 'phonon:latest', local: true, sizeGb: 0.2 },
+        { name: 'nomic-embed-text:latest', local: true, sizeGb: 0.3 },
+        { name: 'llama3.2:latest', local: true, sizeGb: 2.0 },
+        { name: 'qwen2.5:7b', local: true, sizeGb: 4.7 },
+      ],
+      'phonon:latest',
+    );
+    expect(candidates).toEqual(['llama3.2:latest', 'qwen2.5:7b']);
+  });
 });

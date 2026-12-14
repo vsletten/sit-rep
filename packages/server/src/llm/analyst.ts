@@ -87,6 +87,46 @@ export interface OllamaModelInfo {
   local: boolean;
   sizeGb?: number;
   runner?: string;
+  family?: string;
+  chatSupported?: boolean;
+}
+
+const NON_CHAT_MODEL_RE =
+  /(^|[^a-z])(embed|embedding|bge|minilm|rerank|phonon|whisper|kokoro|piper|tts|stt|parakeet|bark|melotts|ocr)([^a-z]|$)/i;
+
+const PREFERRED_CHAT_FAMILY_RE =
+  /(gemma|llama|qwen|mistral|mixtral|deepseek|phi|gpt-oss|command-r|granite|smollm|olmo|yi|solar|hermes)/i;
+
+export function isLikelyNonChatOllamaModel(name: string, family?: string): boolean {
+  return NON_CHAT_MODEL_RE.test(name) || (family ? NON_CHAT_MODEL_RE.test(family) : false);
+}
+
+export function orderOllamaChatCandidates(
+  models: OllamaModelInfo[],
+  configuredModel?: string,
+): string[] {
+  const eligible = models.filter(
+    (m) => m.chatSupported !== false && !isLikelyNonChatOllamaModel(m.name, m.family),
+  );
+  const pool = eligible.length > 0 ? eligible : models;
+
+  const ranked = [...pool].sort((a, b) => {
+    if (a.local !== b.local) return a.local ? -1 : 1;
+    const aGemma = a.name.toLowerCase().includes('gemma') ? 0 : 1;
+    const bGemma = b.name.toLowerCase().includes('gemma') ? 0 : 1;
+    if (aGemma !== bGemma) return aGemma - bGemma;
+    const aKnown = PREFERRED_CHAT_FAMILY_RE.test(a.name) || (a.family ? PREFERRED_CHAT_FAMILY_RE.test(a.family) : false) ? 0 : 1;
+    const bKnown = PREFERRED_CHAT_FAMILY_RE.test(b.name) || (b.family ? PREFERRED_CHAT_FAMILY_RE.test(b.family) : false) ? 0 : 1;
+    if (aKnown !== bKnown) return aKnown - bKnown;
+    return (a.sizeGb ?? 999) - (b.sizeGb ?? 999);
+  });
+
+  const ordered = ranked.map((m) => m.name);
+  const cfg = configuredModel?.trim();
+  if (cfg && ordered.includes(cfg)) {
+    return [cfg, ...ordered.filter((n) => n !== cfg)];
+  }
+  return ordered;
 }
 
 export class AnalystService {
@@ -119,20 +159,51 @@ export class AnalystService {
           name: string;
           size?: number;
           remote_host?: string;
-          details?: { runner?: string };
+          details?: { runner?: string; family?: string };
         }>;
       };
-      const models: OllamaModelInfo[] = (data.models ?? []).map((m) => ({
+      const rawModels: OllamaModelInfo[] = (data.models ?? []).map((m) => ({
         name: m.name,
         local: !m.remote_host && !m.name.endsWith(':cloud'),
         sizeGb: m.size && m.size > 1_000_000 ? Number((m.size / 1e9).toFixed(1)) : undefined,
         runner: m.details?.runner,
+        family: m.details?.family,
       }));
-      // Prefer local on-device models first, smaller/faster local models ahead of giant ones
-      models.sort((a, b) => {
-        if (a.local !== b.local) return a.local ? -1 : 1;
-        return (a.sizeGb ?? 999) - (b.sizeGb ?? 999);
-      });
+
+      // Best-effort capability check via /api/show so embedding/audio models (e.g. phonon, nomic-embed)
+      // are excluded from chat model selection
+      await Promise.all(
+        rawModels.map(async (m) => {
+          if (isLikelyNonChatOllamaModel(m.name, m.family)) {
+            m.chatSupported = false;
+            return;
+          }
+          try {
+            const showResp = await fetch(`${baseUrl}/api/show`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: m.name }),
+              signal: AbortSignal.timeout(1_500),
+            });
+            if (showResp.ok) {
+              const showData = (await showResp.json()) as { capabilities?: string[] };
+              if (Array.isArray(showData.capabilities) && showData.capabilities.length > 0) {
+                const caps = showData.capabilities.map((c) => c.toLowerCase());
+                m.chatSupported = caps.includes('completion') || caps.includes('chat');
+              }
+            }
+          } catch {
+            // Older Ollama or slow metadata lookup — keep eligible
+          }
+        }),
+      );
+
+      const chatModels = rawModels.filter((m) => m.chatSupported !== false);
+      const models = chatModels.length > 0 ? chatModels : rawModels;
+      // Prefer local on-device chat models first, preferred chat families & smaller/faster ahead of giant ones
+      const orderedNames = orderOllamaChatCandidates(models);
+      const rankByName = new Map(orderedNames.map((n, idx) => [n, idx]));
+      models.sort((a, b) => (rankByName.get(a.name) ?? 999) - (rankByName.get(b.name) ?? 999));
       return { reachable: true, baseUrl, models };
     } catch (err) {
       return {
@@ -350,23 +421,14 @@ export class AnalystService {
         throw new Error(`Could not connect to Ollama at ${base} (${discovered.error ?? 'offline'})`);
       }
 
-      const installedNames = discovered.models.map((m) => m.name);
-      let modelToUse = settings.ollamaModel.trim();
-      if (!modelToUse || (installedNames.length > 0 && !installedNames.includes(modelToUse))) {
-        const preferredLocal =
-          discovered.models.find((m) => m.local && m.name.toLowerCase().includes('gemma')) ??
-          discovered.models.find((m) => m.local) ??
-          discovered.models[0];
-        if (!preferredLocal) {
-          throw new Error('Ollama is running, but no models are installed (`ollama pull ...`).');
-        }
-        modelToUse = preferredLocal.name;
-        this.engine.updateSettings({ ollamaModel: modelToUse });
+      const candidates = orderOllamaChatCandidates(discovered.models, settings.ollamaModel);
+      if (candidates.length === 0) {
+        throw new Error('Ollama is running, but no chat-capable models are installed (`ollama pull llama3.2`).');
       }
 
-      const callChat = async (includeThinkFlag: boolean) => {
+      const callChat = async (modelName: string, includeThinkFlag: boolean) => {
         const body: Record<string, unknown> = {
-          model: modelToUse,
+          model: modelName,
           stream: false,
           messages: [
             { role: 'system', content: SYSTEM_ANALYST_GUARDRAILS },
@@ -383,26 +445,42 @@ export class AnalystService {
         });
       };
 
-      let resp = await callChat(true);
-      if (!resp.ok && resp.status === 400) {
-        // Older Ollama versions or non-thinking models may reject `think: false`
-        resp = await callChat(false);
+      let lastErrMsg = 'No chat-capable Ollama model responded';
+      for (const modelToUse of candidates) {
+        let resp = await callChat(modelToUse, true);
+        if (!resp.ok && resp.status === 400) {
+          const firstErr = await resp.text().catch(() => '');
+          if (firstErr.toLowerCase().includes('does not support chat')) {
+            lastErrMsg = `Ollama HTTP 400: ${firstErr.slice(0, 180)}`;
+            continue;
+          }
+          // Older Ollama versions or non-thinking models may reject `think: false`
+          resp = await callChat(modelToUse, false);
+        }
+        if (!resp.ok) {
+          const errBody = await resp.text().catch(() => '');
+          lastErrMsg = `Ollama HTTP ${resp.status}${errBody ? `: ${errBody.slice(0, 180)}` : ''}`;
+          if (resp.status === 400 && errBody.toLowerCase().includes('does not support chat')) {
+            continue;
+          }
+          throw new Error(lastErrMsg);
+        }
+        const data = (await resp.json()) as {
+          message?: { content?: string; thinking?: string };
+        };
+        const content = data.message?.content?.trim();
+        if (!content) throw new Error('Ollama returned an empty response');
+        if (settings.ollamaModel.trim() !== modelToUse) {
+          this.engine.updateSettings({ ollamaModel: modelToUse });
+        }
+        return {
+          provider: `ollama (${modelToUse})`,
+          redacted: false,
+          usedFallback: false,
+          text: content,
+        };
       }
-      if (!resp.ok) {
-        const errBody = await resp.text().catch(() => '');
-        throw new Error(`Ollama HTTP ${resp.status}${errBody ? `: ${errBody.slice(0, 180)}` : ''}`);
-      }
-      const data = (await resp.json()) as {
-        message?: { content?: string; thinking?: string };
-      };
-      const content = data.message?.content?.trim();
-      if (!content) throw new Error('Ollama returned an empty response');
-      return {
-        provider: `ollama (${modelToUse})`,
-        redacted: false,
-        usedFallback: false,
-        text: content,
-      };
+      throw new Error(lastErrMsg);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       return {
